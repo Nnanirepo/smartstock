@@ -3,6 +3,17 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <!-- Progressive Web App & iOS Home Screen Metadata -->
+  <link rel=manifest href="../manifest.webmanifest">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="SmartStock">
+  <link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+  <link rel="icon" type="image/png" sizes="192x192" href="../assets/icon-192.png">
+  <link rel="icon" type="image/png" sizes="512x512" href="../assets/icon-512.png">
+  <link rel="icon" type="image/svg+xml" href="../assets/smartstock-logo.svg">
+  <meta name="theme-color" content="#0B3127">
   <title>SmartStock — Demand Forecasting Workbench</title>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,600;1,6..72,400&family=Hanken+Grotesk:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@20..48,100..700,0..1,-50..200">
   <script src="https://cdn.tailwindcss.com"></script>
@@ -42,7 +53,7 @@
     })();
   </script>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-  <script src="../smartstock-bridge.js"></script>
+  <script src="../smartstock-bridge.js?v=2.2"></script>
   <script src="../editorial-shell.js"></script>
 </head>
 <body class="min-h-screen antialiased">
@@ -69,14 +80,14 @@
 
             <!-- Parameter Bar -->
             <div class="flex flex-wrap items-center gap-2">
-              <select id="fc-source-mode" onchange="onForecastControlChange()" class="ed-input h-9 text-xs font-semibold cursor-pointer">
-                <option value="benchmark">ML Benchmark (Stores 1–10 × Items 1–50)</option>
+              <select id="fc-source-mode" onchange="onForecastControlChange(true)" class="ed-input h-9 text-xs font-semibold cursor-pointer">
                 <option value="catalog">My Store Catalog SKUs</option>
+                <option value="benchmark">ML Benchmark (Stores 1–10 × Items 1–50)</option>
               </select>
 
-              <select id="fc-store-select" onchange="onForecastControlChange()" class="ed-input h-9 text-xs font-tabular cursor-pointer"></select>
-              <select id="fc-item-select" onchange="onForecastControlChange()" class="ed-input h-9 text-xs font-tabular cursor-pointer"></select>
-              <select id="fc-catalog-select" onchange="onForecastControlChange()" class="hidden ed-input h-9 text-xs cursor-pointer max-w-[200px]"></select>
+              <select id="fc-store-select" onchange="onForecastControlChange()" class="hidden ed-input h-9 text-xs font-tabular cursor-pointer"></select>
+              <select id="fc-item-select" onchange="onForecastControlChange()" class="hidden ed-input h-9 text-xs font-tabular cursor-pointer"></select>
+              <select id="fc-catalog-select" onchange="onForecastControlChange()" class="ed-input h-9 text-xs cursor-pointer max-w-[220px]"></select>
             </div>
           </div>
 
@@ -154,40 +165,65 @@
             </div>
           </div>
 
-          <!-- Right 4 Cols: Inventory Formula & Quick PO Dispatch -->
-          <div class="lg:col-span-4 ed-sheet p-5 space-y-4">
+          <!-- Right 4 Cols: Dynamic Order Calculator & Net Replenishment -->
+          <div class="lg:col-span-4 ed-sheet p-5 space-y-3.5">
             <div class="flex items-center justify-between pb-3 border-b ed-rule">
               <div>
-                <span class="ed-kicker">Action Bridge</span>
+                <span class="ed-kicker">Net Replenishment Bridge</span>
                 <h3 class="font-editorial text-xl font-semibold" style="color:var(--text-primary);">Order Calculator</h3>
               </div>
-              <span id="fc-stock-badge" class="ed-badge ed-badge-neutral">Catalog</span>
+              <span id="fc-replenish-badge" class="ed-badge ed-badge-neutral">Calculating...</span>
             </div>
 
-            <div class="grid grid-cols-2 gap-2.5">
-              <div class="ed-well p-3">
-                <span class="text-[11px] block" style="color:var(--text-secondary);">Store On-Hand</span>
-                <strong id="fc-on-hand" class="font-tabular text-xl font-bold" style="color:var(--text-primary);">0</strong>
+            <!-- 4-Box Variable Grid: Store On-Hand, Forecast Demand, Confirmed Incoming, Safety Buffer -->
+            <div class="grid grid-cols-2 gap-2">
+              <div class="ed-well p-2.5">
+                <span class="text-[10.5px] block font-medium" style="color:var(--text-secondary);">Store On-Hand</span>
+                <strong id="fc-on-hand" class="font-tabular text-lg font-bold" style="color:var(--text-primary);">0</strong>
               </div>
-              <div class="ed-well p-3">
-                <span class="text-[11px] block" style="color:var(--text-secondary);">Horizon Need</span>
-                <strong id="fc-horizon-need" class="font-tabular text-xl font-bold" style="color:var(--accent-secondary);">0</strong>
+              <div class="ed-well p-2.5">
+                <span class="text-[10.5px] block font-medium" style="color:var(--text-secondary);">Forecast Demand</span>
+                <strong id="fc-horizon-need" class="font-tabular text-lg font-bold" style="color:var(--accent-secondary);">0</strong>
+              </div>
+              <div class="ed-well p-2.5">
+                <span class="text-[10.5px] block font-medium" style="color:var(--text-secondary);">Confirmed Incoming POs</span>
+                <strong id="fc-incoming-pos" class="font-tabular text-lg font-bold" style="color:var(--text-primary);">0</strong>
+              </div>
+              <div class="ed-well p-2.5">
+                <span class="text-[10.5px] block font-medium" style="color:var(--text-secondary);">Safety Reserve Target</span>
+                <strong id="fc-safety-target" class="font-tabular text-lg font-bold" style="color:var(--text-primary);">0</strong>
               </div>
             </div>
 
-            <div class="ed-well p-3.5 space-y-2">
+            <!-- Supply Coverage Balance Summary -->
+            <div class="ed-well px-3 py-2 text-[11px] font-tabular flex items-center justify-between" style="color:var(--text-secondary);">
+              <div>Available Supply: <strong id="fc-available-supply" class="text-xs" style="color:var(--text-primary);">0</strong></div>
+              <div>Projected Ending: <strong id="fc-projected-ending" class="text-xs" style="color:var(--text-primary);">0</strong></div>
+            </div>
+
+            <!-- Arithmetic Explanation Banner -->
+            <div id="fc-replenish-banner" class="rounded-lg p-3 text-xs leading-relaxed border space-y-1" style="background:var(--bg-subtle); border-color:var(--border-hairline);">
+              <div class="flex items-center gap-1.5 font-semibold" id="fc-banner-title">
+                <span class="material-symbols-outlined text-[16px]">info</span>
+                <span id="fc-banner-headline">Supply Evaluation</span>
+              </div>
+              <p id="fc-replenish-expl" class="text-[11.5px]" style="color:var(--text-secondary);"></p>
+            </div>
+
+            <!-- Stepper & Suggested Purchase Qty -->
+            <div class="ed-well p-3 space-y-2">
               <div class="flex items-center justify-between text-xs">
-                <span class="font-semibold" style="color:var(--text-primary);">Suggested Order Qty</span>
+                <span class="font-semibold" style="color:var(--text-primary);" id="order-qty-label">Suggested Purchase Qty</span>
                 <span id="est-cost" class="font-tabular font-semibold" style="color:var(--accent-primary);">₹0.00 est.</span>
               </div>
               <div class="flex items-center gap-2">
-                <button type="button" id="btn-decrease" class="ed-btn-secondary w-10 h-10 p-0 text-base">-</button>
-                <input id="order-qty-input" type="number" min="1" value="24" class="ed-input flex-1 h-10 text-center font-tabular font-bold text-base">
-                <button type="button" id="btn-increase" class="ed-btn-secondary w-10 h-10 p-0 text-base">+</button>
+                <button type="button" id="btn-decrease" class="ed-btn-secondary w-9 h-9 p-0 text-base font-bold">-</button>
+                <input id="order-qty-input" type="number" min="0" value="0" class="ed-input flex-1 h-9 text-center font-tabular font-bold text-base">
+                <button type="button" id="btn-increase" class="ed-btn-secondary w-9 h-9 p-0 text-base font-bold">+</button>
               </div>
             </div>
 
-            <button type="button" id="po-action-btn" onclick="createCatalogDraftPO()" class="ed-btn-primary w-full h-11 text-xs">
+            <button type="button" id="po-action-btn" onclick="createCatalogDraftPO()" class="ed-btn-primary w-full h-10 text-xs">
               <span class="material-symbols-outlined text-[18px]">receipt_long</span>
               <span id="po-btn-label">Draft Purchase Order</span>
             </button>
@@ -284,7 +320,10 @@
       loadForecastData();
     }
 
-    function onForecastControlChange() {
+    function onForecastControlChange(isExplicitSwitch = false) {
+      if (isExplicitSwitch) {
+        sessionStorage.setItem('smartstock_fc_manual_source', 'true');
+      }
       syncControlVisibility();
       loadForecastData();
     }
@@ -492,20 +531,97 @@
         if (headingEl) headingEl.textContent = activeProd.name || 'Catalog SKU';
         if (subEl) subEl.textContent = `${activeProd.sku || 'SKU'} • ${activeProd.category_name || 'Retail Store'} • ${fcHorizon}D HORIZON`;
         window.currentForecastUnitCost = Number(activeProd.unit_cost) || Math.round((Number(activeProd.unit_price) || 60) * 0.8);
-        document.getElementById('fc-on-hand').textContent = String(Number(activeProd.stock_on_hand) || 0);
       } else {
         if (headingEl) headingEl.textContent = `Retail Demand — Store #${storeVal}, Item #${itemVal}`;
         if (subEl) subEl.textContent = `STORE #${storeVal} • ITEM #${itemVal} • ${model.toUpperCase()} (${fcHorizon}D ${fcGranularity.toUpperCase()})`;
         window.currentForecastUnitCost = 45;
-        document.getElementById('fc-on-hand').textContent = fcProducts.length ? String(Number(fcProducts[0].stock_on_hand) || 0) : '—';
       }
 
-      document.getElementById('fc-horizon-need').textContent = String(Math.round(fcTotal));
+      // Net Replenishment Calculation (Accounting for On-Hand, Incoming POs & Safety Reserve Target)
+      const targetProd = activeProd || (fcProducts.length ? fcProducts[0] : {
+        name: `Item #${itemVal}`,
+        stock_on_hand: 55,
+        safety_stock: 5,
+        unit_cost: 45
+      });
+
+      const netCalc = (window.SmartStock && typeof window.SmartStock.calculateNetReplenishment === 'function')
+        ? window.SmartStock.calculateNetReplenishment(targetProd, fcTotal, fcHorizon)
+        : {
+            current_sellable_stock: Number(targetProd?.stock_on_hand) || 0,
+            eligible_confirmed_incoming_stock: 0,
+            available_supply: Number(targetProd?.stock_on_hand) || 0,
+            forecast_horizon_demand: Math.round(fcTotal),
+            projected_ending_stock: (Number(targetProd?.stock_on_hand) || 0) - Math.round(fcTotal),
+            safety_stock_target: Number(targetProd?.safety_stock) || 5,
+            net_recommended_order_qty: Math.max(0, Math.round(fcTotal) + (Number(targetProd?.safety_stock) || 5) - (Number(targetProd?.stock_on_hand) || 0)),
+            coversDemand: (Number(targetProd?.stock_on_hand) || 0) >= Math.round(fcTotal),
+            coversSafety: (Number(targetProd?.stock_on_hand) || 0) >= (Math.round(fcTotal) + (Number(targetProd?.safety_stock) || 5)),
+            explanation: ''
+          };
+
+      document.getElementById('fc-on-hand').textContent = String(netCalc.current_sellable_stock);
+      document.getElementById('fc-horizon-need').textContent = String(netCalc.forecast_horizon_demand);
+      document.getElementById('fc-incoming-pos').textContent = String(netCalc.eligible_confirmed_incoming_stock);
+      document.getElementById('fc-safety-target').textContent = String(netCalc.safety_stock_target);
+      document.getElementById('fc-available-supply').textContent = `${netCalc.available_supply} units (${netCalc.current_sellable_stock} + ${netCalc.eligible_confirmed_incoming_stock})`;
+      document.getElementById('fc-projected-ending').textContent = `${netCalc.projected_ending_stock >= 0 ? '+' : ''}${netCalc.projected_ending_stock} units`;
+
+      const repBadge = document.getElementById('fc-replenish-badge');
+      const bannerEl = document.getElementById('fc-replenish-banner');
+      const headlineEl = document.getElementById('fc-banner-headline');
+      const explEl = document.getElementById('fc-replenish-expl');
+
+      if (netCalc.coversSafety) {
+        if (repBadge) {
+          repBadge.className = 'ed-badge ed-badge-success';
+          repBadge.textContent = 'Stock Sufficient — No Order Recommended';
+        }
+        if (bannerEl) {
+          bannerEl.style.borderColor = 'var(--status-success)';
+          bannerEl.style.background = 'rgba(15, 56, 43, 0.06)';
+        }
+        if (headlineEl) {
+          headlineEl.textContent = 'Stock Sufficient — Demand Covered';
+          headlineEl.style.color = 'var(--accent-primary)';
+        }
+      } else if (netCalc.coversDemand) {
+        if (repBadge) {
+          repBadge.className = 'ed-badge ed-badge-warning';
+          repBadge.textContent = 'Safety Buffer Shortfall';
+        }
+        if (bannerEl) {
+          bannerEl.style.borderColor = 'var(--status-warning)';
+          bannerEl.style.background = 'rgba(168, 74, 40, 0.06)';
+        }
+        if (headlineEl) {
+          headlineEl.textContent = 'Demand Covered — Safety Buffer Low';
+          headlineEl.style.color = 'var(--status-warning)';
+        }
+      } else {
+        if (repBadge) {
+          repBadge.className = 'ed-badge ed-badge-danger';
+          repBadge.textContent = 'Replenishment Required';
+        }
+        if (bannerEl) {
+          bannerEl.style.borderColor = 'var(--status-danger)';
+          bannerEl.style.background = 'rgba(179, 38, 30, 0.06)';
+        }
+        if (headlineEl) {
+          headlineEl.textContent = 'Stockout Risk — Action Required';
+          headlineEl.style.color = 'var(--status-danger)';
+        }
+      }
+
+      if (explEl) {
+        explEl.textContent = netCalc.explanation;
+      }
+
+      window.currentRecommendedQty = netCalc.net_recommended_order_qty;
       const qtyInput = document.getElementById('order-qty-input');
       if (qtyInput) {
-        const recQty = Math.max(6, Math.round(fcTotal));
-        qtyInput.value = recQty;
-        syncStepperDisplay(recQty);
+        qtyInput.value = netCalc.net_recommended_order_qty;
+        syncStepperDisplay(netCalc.net_recommended_order_qty);
       }
 
       if (badgeEl) {
@@ -523,29 +639,67 @@
 
       const bizEl = document.getElementById('fc-biz-summary');
       if (bizEl) {
-        bizEl.textContent = `Over the next ${fcHorizon} days, customers are projected to buy roughly ${Math.round(fcTotal)} total units (about ${fcAvg.toFixed(1)} per day, peaking around ${fcPeak.toFixed(1)} on busy weekend days). Keep at least ${Math.ceil(fcAvg * 4)} units as a 4-day safety buffer.`;
+        bizEl.textContent = `Over the next ${fcHorizon} days, customers are projected to buy roughly ${Math.round(fcTotal)} total units (about ${fcAvg.toFixed(1)} per day, peaking around ${fcPeak.toFixed(1)} on busy weekend days). Keep at least ${netCalc.safety_stock_target} units as a safety reserve.`;
       }
       const techEl = document.getElementById('fc-tech-summary');
       if (techEl) {
         techEl.innerHTML = `
-          <div><strong>Engine:</strong> ${SmartStock.escapeHtml(model)} recursive horizon=${fcHorizon}d • <strong>Source:</strong> ${usedBackend ? 'GET /api/v1 /forecast SQLite lag features' : 'Deterministic seasonality proxy (FastAPI :8000 unreachable)'}</div>
-          <div><strong>Intervals:</strong> Shaded band displays ±18% P10–P90 residual tolerance around daily point forecast ŷ.</div>
+          <div><strong>Engine:</strong> ${SmartStock.escapeHtml(model)} recursive horizon=${fcHorizon}d • <strong>Source:</strong> ${usedBackend ? 'GET /api/v1/forecast SQLite lag features' : 'Deterministic seasonality proxy (FastAPI :8000 unreachable)'}</div>
+          <div><strong>Net Math:</strong> Q = max(0, D_horizon + SS - (I_onhand + I_onorder)) = max(0, ${netCalc.forecast_horizon_demand} + ${netCalc.safety_stock_target} - ${netCalc.available_supply}) = ${netCalc.net_recommended_order_qty} units.</div>
         `;
       }
     }
 
     function syncStepperDisplay(qty) {
-      const clean = Math.max(1, parseInt(qty, 10) || 1);
+      const clean = Math.max(0, parseInt(qty, 10) || 0);
+      const input = document.getElementById('order-qty-input');
+      if (input && parseInt(input.value, 10) < 0) input.value = 0;
       const cost = (typeof window.currentForecastUnitCost === 'number' && !isNaN(window.currentForecastUnitCost)) ? window.currentForecastUnitCost : 45;
       const estEl = document.getElementById('est-cost');
       const btnLbl = document.getElementById('po-btn-label');
+      const poBtn = document.getElementById('po-action-btn');
+      const rec = typeof window.currentRecommendedQty === 'number' ? window.currentRecommendedQty : 0;
+
       if (estEl) estEl.textContent = `${SmartStock.formatINR(clean * cost)} est.`;
-      if (btnLbl) btnLbl.textContent = `Create Purchase Order Draft (${clean} units)`;
+
+      if (clean === 0) {
+        if (btnLbl) btnLbl.textContent = 'Stock Sufficient — No Order Recommended';
+        if (poBtn) {
+          poBtn.className = 'ed-btn-secondary w-full h-10 text-xs opacity-80 cursor-default';
+        }
+      } else if (clean === rec && rec > 0) {
+        if (btnLbl) btnLbl.textContent = `Draft Purchase Order (${clean} units)`;
+        if (poBtn) {
+          poBtn.className = 'ed-btn-primary w-full h-10 text-xs';
+        }
+      } else {
+        // User manually adjusted the stepper
+        const isOverride = rec === 0;
+        if (btnLbl) btnLbl.textContent = isOverride
+          ? `Draft Manual Purchase Order (${clean} units — Manual Override)`
+          : `Draft Custom Purchase Order (${clean} units)`;
+        if (poBtn) {
+          poBtn.className = isOverride ? 'ed-btn-secondary w-full h-10 text-xs font-semibold' : 'ed-btn-primary w-full h-10 text-xs';
+        }
+      }
     }
 
     function createCatalogDraftPO() {
-      if (fcProducts.length > 0) {
-        SmartStock.createPoDraftFromForecast();
+      const srcMode = document.getElementById('fc-source-mode')?.value;
+      if (srcMode === 'benchmark') {
+        SmartStock.showToast('Benchmark dataset is read-only. Switch to Store Catalog to draft purchase orders for your inventory.', 'info');
+        return;
+      }
+      const qtyInput = document.getElementById('order-qty-input');
+      const qty = Math.max(0, parseInt(qtyInput ? qtyInput.value : '0', 10) || 0);
+      if (qty <= 0) {
+        SmartStock.showToast('Stock covers forecast demand. No purchase order required.', 'info');
+        return;
+      }
+      const catSel = document.getElementById('fc-catalog-select');
+      const activeProd = fcProducts.find(p => String(p.id) === String(catSel?.value)) || fcProducts[0];
+      if (activeProd) {
+        SmartStock.createPoDraftFromForecast(activeProd.id, qty, activeProd.supplier, activeProd.unit_cost);
       } else {
         SmartStock.openNewPOModal();
       }
@@ -572,15 +726,20 @@
       initSelectors();
       const input = document.getElementById('order-qty-input');
       document.getElementById('btn-decrease')?.addEventListener('click', function() {
-        const next = Math.max(1, (parseInt(input.value, 10) || 12) - 6);
+        const cur = Math.max(0, parseInt(input.value, 10) || 0);
+        const step = cur > 6 ? 6 : 1;
+        const next = Math.max(0, cur - step);
         input.value = next;
         syncStepperDisplay(next);
       });
       document.getElementById('btn-increase')?.addEventListener('click', function() {
-        const next = (parseInt(input.value, 10) || 12) + 6;
+        const cur = Math.max(0, parseInt(input.value, 10) || 0);
+        const step = cur === 0 ? 6 : 6;
+        const next = cur + step;
         input.value = next;
         syncStepperDisplay(next);
       });
+      input?.addEventListener('input', function(e) { syncStepperDisplay(e.target.value); });
       input?.addEventListener('change', function(e) { syncStepperDisplay(e.target.value); });
     });
 
@@ -588,14 +747,42 @@
       fcProducts = Array.isArray(products) ? products : [];
       const catSel = document.getElementById('fc-catalog-select');
       if (catSel) {
+        const prevVal = catSel.value;
         catSel.innerHTML = fcProducts.length
-          ? fcProducts.map(function(p) { return `<option value="${SmartStock.escapeHtml(p.id)}">${SmartStock.escapeHtml(p.name)}</option>`; }).join('')
+          ? fcProducts.map(function(p) { return `<option value="${SmartStock.escapeHtml(p.id)}">${SmartStock.escapeHtml(p.name)} (${Number(p.stock_on_hand) || 0} in stock)</option>`; }).join('')
           : '<option value="">No catalog SKUs</option>';
+        if (prevVal && fcProducts.some(p => String(p.id) === String(prevVal))) {
+          catSel.value = prevVal;
+        }
       }
+
+      const sourceSelect = document.getElementById('fc-source-mode');
+      if (sourceSelect && !sessionStorage.getItem('smartstock_fc_manual_source')) {
+        const intelMode = (window.SmartStockEditorial && typeof window.SmartStockEditorial.getIntelligenceMode === 'function')
+          ? window.SmartStockEditorial.getIntelligenceMode()
+          : (localStorage.getItem('smartstock_intelligence_mode') || 'business');
+        if (intelMode === 'business' && fcProducts.length > 0) {
+          sourceSelect.value = 'catalog';
+        } else if (intelMode === 'technical') {
+          sourceSelect.value = 'benchmark';
+        }
+      }
+
       syncControlVisibility();
       loadForecastData();
       loadMetricsCard();
     };
+
+    window.addEventListener('smartstock:intelchange', function(e) {
+      if (sessionStorage.getItem('smartstock_fc_manual_source')) return;
+      const mode = e.detail && e.detail.mode;
+      const sourceSelect = document.getElementById('fc-source-mode');
+      if (sourceSelect) {
+        sourceSelect.value = (mode === 'technical') ? 'benchmark' : 'catalog';
+        syncControlVisibility();
+        loadForecastData();
+      }
+    });
   </script>
 </body>
 </html>

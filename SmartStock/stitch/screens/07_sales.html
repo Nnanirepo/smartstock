@@ -3,6 +3,17 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <!-- Progressive Web App & iOS Home Screen Metadata -->
+  <link rel=manifest href="../manifest.webmanifest">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="SmartStock">
+  <link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+  <link rel="icon" type="image/png" sizes="192x192" href="../assets/icon-192.png">
+  <link rel="icon" type="image/png" sizes="512x512" href="../assets/icon-512.png">
+  <link rel="icon" type="image/svg+xml" href="../assets/smartstock-logo.svg">
+  <meta name="theme-color" content="#0B3127">
   <title>SmartStock — Speed POS &amp; Sales Register</title>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,600;1,6..72,400&family=Hanken+Grotesk:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@20..48,100..700,0..1,-50..200">
   <script src="https://cdn.tailwindcss.com"></script>
@@ -41,7 +52,7 @@
     })();
   </script>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-  <script src="../smartstock-bridge.js"></script>
+  <script src="../smartstock-bridge.js?v=2.2"></script>
   <script src="../editorial-shell.js"></script>
 </head>
 <body class="min-h-screen antialiased">
@@ -54,7 +65,7 @@
         <section class="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
           <div class="ed-sheet p-4">
             <span class="ed-kicker block mb-1">Period Revenue</span>
-            <p id="pos-kpi-revenue" class="font-editorial text-2xl sm:text-3xl font-semibold" style="color:var(--text-primary);">₹0.00</p>
+            <p id="pos-kpi-revenue" class="font-editorial text-2xl sm:text-3xl font-semibold" style="color:var(--text-primary);">₹0</p>
             <p id="pos-kpi-count" class="text-xs mt-0.5 font-tabular" style="color:var(--text-secondary);">0 transactions</p>
           </div>
           <div class="ed-sheet p-4">
@@ -127,7 +138,7 @@
 
               <div class="flex items-baseline justify-between pt-2 border-t ed-rule">
                 <span class="text-sm font-semibold" style="color:var(--text-primary);">Ticket Total</span>
-                <span id="pos-cart-total" class="font-editorial text-3xl font-semibold font-tabular" style="color:var(--accent-primary);">₹0.00</span>
+                <span id="pos-cart-total" class="font-editorial text-3xl font-semibold font-tabular" style="color:var(--accent-primary);">₹0</span>
               </div>
 
               <p class="tech-only font-tabular text-[11px]" style="color:var(--text-secondary);" id="pos-cart-tech-note">

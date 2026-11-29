@@ -12,6 +12,13 @@ struct WebView: UIViewRepresentable {
         let config = WKWebViewConfiguration()
         config.defaultWebpagePreferences.allowsContentJavaScript = true
         
+        let apiScript = WKUserScript(
+            source: "window.__SMARTSTOCK_CONFIG__ = window.__SMARTSTOCK_CONFIG__ || {}; window.__SMARTSTOCK_CONFIG__.API_BASE_URL = 'http://192.168.1.5:8000';",
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: false
+        )
+        config.userContentController.addUserScript(apiScript)
+        
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.uiDelegate = context.coordinator
         webView.scrollView.bounces = true

@@ -3,6 +3,17 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <!-- Progressive Web App & iOS Home Screen Metadata -->
+  <link rel=manifest href="../manifest.webmanifest">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="SmartStock">
+  <link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+  <link rel="icon" type="image/png" sizes="192x192" href="../assets/icon-192.png">
+  <link rel="icon" type="image/png" sizes="512x512" href="../assets/icon-512.png">
+  <link rel="icon" type="image/svg+xml" href="../assets/smartstock-logo.svg">
+  <meta name="theme-color" content="#0B3127">
   <title>SmartStock — Conversational Store Advisor</title>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,600;1,6..72,400&family=Hanken+Grotesk:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@20..48,100..700,0..1,-50..200">
   <script src="https://cdn.tailwindcss.com"></script>
@@ -41,7 +52,7 @@
     })();
   </script>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-  <script src="../smartstock-bridge.js"></script>
+  <script src="../smartstock-bridge.js?v=2.2"></script>
   <script src="../editorial-shell.js"></script>
 </head>
 <body class="min-h-screen antialiased">
@@ -136,15 +147,31 @@
       subtitle: 'Store-grounded conversational decision advisor'
     });
 
+    let activeThreadUser = (typeof SmartStock !== 'undefined' && SmartStock.getCurrentUserEmail) ? SmartStock.getCurrentUserEmail() : '';
+
     const thread = [
       {
         role: 'assistant',
         source: 'system_greeting',
-        text: 'Namaste! I am grounded in your active store catalog, POS sales, and purchase orders. Select a quick prompt on the left or type any inventory question below.'
+        text: 'Welcome to SmartStock Store Advisor. I have direct access to your active store catalog, POS sales ledger, and supplier orders. Select a quick prompt on the left or type any inventory question below.'
       }
     ];
 
+    function ensureCorrectUserThread() {
+      const curUser = (typeof SmartStock !== 'undefined' && SmartStock.getCurrentUserEmail) ? SmartStock.getCurrentUserEmail() : '';
+      if (curUser !== activeThreadUser) {
+        activeThreadUser = curUser;
+        thread.length = 0;
+        thread.push({
+          role: 'assistant',
+          source: 'system_greeting',
+          text: 'Welcome to SmartStock Store Advisor. I have direct access to your active store catalog, POS sales ledger, and supplier orders. Select a quick prompt on the left or type any inventory question below.'
+        });
+      }
+    }
+
     function renderThread() {
+      ensureCorrectUserThread();
       const box = document.getElementById('ast-messages');
       if (!box) return;
       const e = SmartStock.escapeHtml.bind(SmartStock);
@@ -159,9 +186,14 @@
             </div>
           `;
         }
-        const srcLabel = (msg.source === 'gemini-2.5-flash' || msg.source === 'gemini_live')
-          ? 'Gemini Server Proxy'
-          : (msg.source === 'local_heuristic' ? 'Local Store Engine' : (msg.source === 'rate_limit' ? 'Rate Limit Guard' : 'Advisor Ready'));
+        let srcLabel = 'Advisor Ready';
+        if (msg.source === 'gemini' || (msg.source && msg.source.startsWith('gemini'))) {
+          srcLabel = msg.model ? `Gemini (${msg.model})` : 'Gemini Server Proxy';
+        } else if (msg.source === 'local_heuristic') {
+          srcLabel = 'Local Store Engine (Fallback)';
+        } else if (msg.source === 'rate_limit') {
+          srcLabel = 'Rate Limit Guard';
+        }
         return `
           <div class="flex justify-start">
             <div class="max-w-[88%] ed-well p-4 space-y-2">
@@ -198,6 +230,7 @@
     }
 
     async function sendPromptText(text) {
+      const sentUser = (typeof SmartStock !== 'undefined' && SmartStock.getCurrentUserEmail) ? SmartStock.getCurrentUserEmail() : '';
       thread.push({ role: 'user', text });
       renderThread();
 
@@ -206,17 +239,26 @@
 
       try {
         const res = await SmartStock.sendAssistantMessage(text);
+        const currentUserNow = (typeof SmartStock !== 'undefined' && SmartStock.getCurrentUserEmail) ? SmartStock.getCurrentUserEmail() : '';
+        // Do not render if aborted or if active tenant switched mid-request
+        if (res?.status === 'aborted' || currentUserNow !== sentUser) {
+          return;
+        }
         thread.push({
           role: 'assistant',
           source: res?.source || 'local_heuristic',
+          model: res?.model,
           text: res?.analysis || res?.reply || 'Unable to generate advisor response.'
         });
       } catch (err) {
-        thread.push({
-          role: 'assistant',
-          source: 'error',
-          text: 'Advisor error: ' + (err.message || 'Please try again.')
-        });
+        const currentUserNow = (typeof SmartStock !== 'undefined' && SmartStock.getCurrentUserEmail) ? SmartStock.getCurrentUserEmail() : '';
+        if (currentUserNow === sentUser) {
+          thread.push({
+            role: 'assistant',
+            source: 'error',
+            text: 'Advisor error: ' + (err.message || 'Please try again.')
+          });
+        }
       } finally {
         if (btn) btn.disabled = false;
         renderThread();

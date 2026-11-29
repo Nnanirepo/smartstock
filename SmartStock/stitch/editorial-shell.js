@@ -344,4 +344,12 @@
         setIntelligenceMode: applyIntelligenceMode,
         toggleDrawer
     };
+
+    if ('serviceWorker' in navigator && window.location.protocol.startsWith('http')) {
+        window.addEventListener('load', function() {
+            navigator.serviceWorker.register('/sw.js?v=2.2').then(function(reg) {
+                if (reg && reg.update) reg.update();
+            }).catch(function() {});
+        });
+    }
 })(window);

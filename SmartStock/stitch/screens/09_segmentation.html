@@ -3,6 +3,17 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <!-- Progressive Web App & iOS Home Screen Metadata -->
+  <link rel=manifest href="../manifest.webmanifest">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="SmartStock">
+  <link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+  <link rel="icon" type="image/png" sizes="192x192" href="../assets/icon-192.png">
+  <link rel="icon" type="image/png" sizes="512x512" href="../assets/icon-512.png">
+  <link rel="icon" type="image/svg+xml" href="../assets/smartstock-logo.svg">
+  <meta name="theme-color" content="#0B3127">
   <title>SmartStock — SKU Segmentation Studio</title>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,600;1,6..72,400&family=Hanken+Grotesk:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@20..48,100..700,0..1,-50..200">
   <script src="https://cdn.tailwindcss.com"></script>
@@ -41,7 +52,7 @@
     })();
   </script>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-  <script src="../smartstock-bridge.js"></script>
+  <script src="../smartstock-bridge.js?v=2.2"></script>
   <script src="../editorial-shell.js"></script>
 </head>
 <body class="min-h-screen antialiased">
@@ -54,15 +65,19 @@
         <section class="flex flex-col md:flex-row md:items-end justify-between gap-4 pb-4 border-b ed-rule">
           <div>
             <div class="flex flex-wrap items-center gap-2">
-              <span class="ed-kicker">Portfolio Classification Studio</span>
-              <span id="seg-source-badge" class="ed-badge ed-badge-neutral">Checking /segments...</span>
+              <span class="ed-kicker" id="seg-masthead-kicker">Portfolio Classification Studio</span>
+              <span id="seg-source-badge" class="ed-badge ed-badge-neutral">Checking Data Source...</span>
             </div>
             <h2 class="font-editorial text-2xl sm:text-3xl font-semibold mt-1" style="color:var(--text-primary);">ABC–XYZ Matrix &amp; K-Means Clusters</h2>
-            <p class="biz-only text-xs sm:text-sm mt-0.5" style="color:var(--text-secondary);">See which items bring the highest reliable profit so you can protect top sellers and reduce money stuck in slow stock.</p>
-            <p class="tech-only text-xs font-tabular mt-0.5" style="color:var(--text-secondary);">500 Retail SKUs • Pareto Revenue (ABC) × Coefficient of Variation (XYZ) + 2D K-Means (Silhouette = 0.5847)</p>
+            <p id="seg-masthead-sub" class="biz-only text-xs sm:text-sm mt-0.5" style="color:var(--text-secondary);">See which items bring the highest reliable profit so you can protect top sellers and reduce money stuck in slow stock.</p>
+            <p class="tech-only text-xs font-tabular mt-0.5" style="color:var(--text-secondary);">Pareto Revenue Contribution (ABC) × Coefficient of Variation (XYZ) + 2D K-Means Clustering</p>
           </div>
-          <div class="flex items-center gap-2 shrink-0">
-            <button type="button" onclick="selectedCell=null; loadSegmentation();" class="ed-btn-secondary text-xs">
+          <div class="flex flex-wrap items-center gap-2 shrink-0">
+            <select id="seg-source-select" onchange="onSegmentationSourceChange(true)" class="ed-input h-9 text-xs font-semibold cursor-pointer">
+              <option value="catalog">My Store Catalog (Live Inventory)</option>
+              <option value="benchmark">Benchmark Dataset (Research 500-SKU Registry)</option>
+            </select>
+            <button type="button" onclick="clearMatrixFilter()" class="ed-btn-secondary text-xs">
               <span class="material-symbols-outlined text-[16px]">filter_alt_off</span>
               <span>Reset Cell Filter</span>
             </button>
@@ -79,7 +94,7 @@
                 <h3 class="font-editorial text-xl font-semibold" style="color:var(--text-primary);">Interactive 3×3 ABC–XYZ Grid</h3>
                 <p class="text-xs" style="color:var(--text-secondary);">Click any cell to filter matching SKUs below.</p>
               </div>
-              <span class="ed-badge ed-badge-neutral font-tabular" id="seg-total-skus">500 SKUs</span>
+              <span class="ed-badge ed-badge-neutral font-tabular" id="seg-total-skus">0 SKUs</span>
             </div>
 
             <div class="grid grid-cols-4 gap-2 text-center text-xs items-stretch">
@@ -90,21 +105,21 @@
 
               <!-- Row A -->
               <div class="flex flex-col justify-center ed-kicker pr-1">A (Top Value)</div>
-              <button type="button" onclick="selectMatrixCell('AX')" id="cell-AX" class="seg-cell p-3 rounded-lg border ed-rule cursor-pointer transition-all text-left"></button>
-              <button type="button" onclick="selectMatrixCell('AY')" id="cell-AY" class="seg-cell p-3 rounded-lg border ed-rule cursor-pointer transition-all text-left"></button>
-              <button type="button" onclick="selectMatrixCell('AZ')" id="cell-AZ" class="seg-cell p-3 rounded-lg border ed-rule cursor-pointer transition-all text-left"></button>
+              <button type="button" onclick="selectMatrixCell('AX')" id="cell-AX" data-matrix-cell="AX" class="seg-cell p-3 rounded-lg border ed-rule cursor-pointer transition-all text-left"></button>
+              <button type="button" onclick="selectMatrixCell('AY')" id="cell-AY" data-matrix-cell="AY" class="seg-cell p-3 rounded-lg border ed-rule cursor-pointer transition-all text-left"></button>
+              <button type="button" onclick="selectMatrixCell('AZ')" id="cell-AZ" data-matrix-cell="AZ" class="seg-cell p-3 rounded-lg border ed-rule cursor-pointer transition-all text-left"></button>
 
               <!-- Row B -->
               <div class="flex flex-col justify-center ed-kicker pr-1">B (Mid Value)</div>
-              <button type="button" onclick="selectMatrixCell('BX')" id="cell-BX" class="seg-cell p-3 rounded-lg border ed-rule cursor-pointer transition-all text-left"></button>
-              <button type="button" onclick="selectMatrixCell('BY')" id="cell-BY" class="seg-cell p-3 rounded-lg border ed-rule cursor-pointer transition-all text-left"></button>
-              <button type="button" onclick="selectMatrixCell('BZ')" id="cell-BZ" class="seg-cell p-3 rounded-lg border ed-rule cursor-pointer transition-all text-left"></button>
+              <button type="button" onclick="selectMatrixCell('BX')" id="cell-BX" data-matrix-cell="BX" class="seg-cell p-3 rounded-lg border ed-rule cursor-pointer transition-all text-left"></button>
+              <button type="button" onclick="selectMatrixCell('BY')" id="cell-BY" data-matrix-cell="BY" class="seg-cell p-3 rounded-lg border ed-rule cursor-pointer transition-all text-left"></button>
+              <button type="button" onclick="selectMatrixCell('BZ')" id="cell-BZ" data-matrix-cell="BZ" class="seg-cell p-3 rounded-lg border ed-rule cursor-pointer transition-all text-left"></button>
 
               <!-- Row C -->
               <div class="flex flex-col justify-center ed-kicker pr-1">C (Tail Value)</div>
-              <button type="button" onclick="selectMatrixCell('CX')" id="cell-CX" class="seg-cell p-3 rounded-lg border ed-rule cursor-pointer transition-all text-left"></button>
-              <button type="button" onclick="selectMatrixCell('CY')" id="cell-CY" class="seg-cell p-3 rounded-lg border ed-rule cursor-pointer transition-all text-left"></button>
-              <button type="button" onclick="selectMatrixCell('CZ')" id="cell-CZ" class="seg-cell p-3 rounded-lg border ed-rule cursor-pointer transition-all text-left"></button>
+              <button type="button" onclick="selectMatrixCell('CX')" id="cell-CX" data-matrix-cell="CX" class="seg-cell p-3 rounded-lg border ed-rule cursor-pointer transition-all text-left"></button>
+              <button type="button" onclick="selectMatrixCell('CY')" id="cell-CY" data-matrix-cell="CY" class="seg-cell p-3 rounded-lg border ed-rule cursor-pointer transition-all text-left"></button>
+              <button type="button" onclick="selectMatrixCell('CZ')" id="cell-CZ" data-matrix-cell="CZ" class="seg-cell p-3 rounded-lg border ed-rule cursor-pointer transition-all text-left"></button>
             </div>
 
             <div class="ed-well p-3 text-xs" id="seg-cell-advice" style="color:var(--text-secondary);">
@@ -118,16 +133,16 @@
               <div>
                 <h3 class="font-editorial text-xl font-semibold" style="color:var(--text-primary);">K-Means Demand Clusters</h3>
                 <p class="biz-only text-xs" style="color:var(--text-secondary);">Natural groupings of products by sales volume and demand predictability</p>
-                <p class="tech-only text-xs font-tabular" style="color:var(--text-secondary);">Mean Daily Sales vs CV • Silhouette Score: <strong id="seg-sil">0.5847</strong></p>
+                <p class="tech-only text-xs font-tabular" style="color:var(--text-secondary);">Mean Daily Sales vs CV • Silhouette Score: <strong id="seg-sil">0.0000</strong></p>
               </div>
-              <span class="ed-badge ed-badge-success tech-only font-tabular">Sil 0.5847</span>
+              <span id="seg-sil-badge" class="ed-badge ed-badge-success font-tabular">Sil 0.0000</span>
             </div>
 
             <div class="rounded-lg border ed-rule p-3" style="background:var(--bg-subtle);">
               <svg id="seg-scatter-svg" viewBox="0 0 460 220" class="w-full h-56"></svg>
             </div>
 
-            <div id="seg-cluster-legend" class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs"></div>
+            <div id="seg-cluster-legend" class="grid grid-cols-2 sm:grid-cols-2 gap-2 text-xs"></div>
           </div>
 
         </section>
@@ -135,18 +150,25 @@
         <!-- Filtered SKU Drill-Down Table -->
         <section class="ed-sheet p-5 space-y-3">
           <div class="flex flex-wrap items-center justify-between gap-2 pb-2 border-b ed-rule">
-            <div>
-              <h3 class="font-editorial text-xl font-semibold" style="color:var(--text-primary);" id="seg-table-title">Classified SKUs (Sample View)</h3>
-              <p class="text-xs" style="color:var(--text-secondary);">Filtered rows from benchmark <code>/skus</code> registry</p>
+            <div class="flex items-center gap-3">
+              <div>
+                <h3 class="font-editorial text-xl font-semibold" style="color:var(--text-primary);" id="seg-table-title">Classified SKUs</h3>
+                <p class="text-xs" id="seg-table-sub" style="color:var(--text-secondary);">Filtered items from store catalog</p>
+              </div>
+              <div id="seg-filter-badge-wrap" class="hidden flex items-center gap-1.5 bg-surface-container-high px-2.5 py-1 rounded-full border border-outline/20">
+                <span id="seg-matrix-filter-badge" class="text-xs font-semibold text-primary"></span>
+                <button type="button" id="seg-clear-filter-btn" onclick="clearMatrixFilter()" class="text-xs text-secondary hover:underline font-bold ml-1">✕ Clear</button>
+              </div>
             </div>
             <span class="font-tabular text-xs" id="seg-row-count" style="color:var(--text-secondary);">0 rows</span>
           </div>
 
-          <div class="overflow-x-auto max-h-[340px]">
+          <div class="overflow-x-auto max-h-[380px]">
             <table class="w-full text-left border-collapse text-xs">
               <thead>
-                <tr class="border-b ed-rule ed-kicker text-[10px]">
-                  <th class="py-2 pr-3">Store × Item</th>
+                <tr class="border-b ed-rule ed-kicker text-[10px]" id="seg-table-headers">
+                  <th class="py-2 pr-3">Product Name &amp; SKU</th>
+                  <th class="py-2 pr-3">Category</th>
                   <th class="py-2 pr-3">Segment</th>
                   <th class="py-2 pr-3">Cluster</th>
                   <th class="py-2 pr-3 text-right">Avg Daily</th>
@@ -171,6 +193,8 @@
     });
 
     let selectedCell = null;
+    let segCurrentData = null;
+
     const CELL_GUIDANCE = {
       AX: { title: 'AX • Core Cash Cow', biz: 'Best sellers with steady demand — keep automatic weekly reorders & high safety buffer.', tech: 'High revenue Pareto Class A + low CV (X). Tight Continuous Review (s, S) with 98% CSO.' },
       AY: { title: 'AY • High Value Moderate', biz: 'Top earners with seasonal swings — monitor weekend forecasts closely.', tech: 'Pareto A + medium variability Y. Dynamic ML forecast driven safety stock.' },
@@ -185,75 +209,143 @@
 
     const CLUSTER_COLORS = ['#0f382b', '#a84a28', '#2a7b63', '#b8860b'];
 
-    function fallbackSegmentationData() {
-      const cells = { AX: 48, AY: 36, AZ: 16, BX: 62, BY: 58, BZ: 30, CX: 74, CY: 88, CZ: 88 };
-      const skus = [];
-      const order = ['AX', 'AY', 'AZ', 'BX', 'BY', 'BZ', 'CX', 'CY', 'CZ'];
-      for (let i = 0; i < 45; i++) {
-        const seg = order[i % order.length];
-        const cl = i % 4;
-        const avg = seg[0] === 'A' ? 52 - (i % 18) : (seg[0] === 'B' ? 28 - (i % 10) : 11 - (i % 6));
-        const cv = seg[1] === 'X' ? 0.24 : (seg[1] === 'Y' ? 0.42 : 0.68);
-        skus.push({
-          store: (i % 10) + 1,
-          item: i + 1,
-          abc: seg[0],
-          xyz: seg[1],
-          cluster: cl,
-          mean_sales: avg,
-          cv: cv,
-          tier: seg[0] === 'A' ? 'R1_EXPEDITE' : (seg[0] === 'B' ? 'R2_REORDER' : 'R3_HOLD')
-        });
-      }
-      return { cells, skus, silhouette: 0.5847, live: false };
-    }
-
     function selectMatrixCell(code) {
       selectedCell = selectedCell === code ? null : code;
+      renderCurrentSegmentationView();
+    }
+
+    function onSegmentationSourceChange(isManual = false) {
+      if (isManual) {
+        sessionStorage.setItem('smartstock_seg_manual_source', 'true');
+      }
+      selectedCell = null;
       loadSegmentation();
     }
 
     async function loadSegmentation() {
-      const [summaryRes, skusRes] = await Promise.all([
-        SmartStock.fetchBackendSegmentsSummary(),
-        SmartStock.fetchBackendSkus(selectedCell ? { abc: selectedCell[0], xyz: selectedCell[1], limit: 100 } : { limit: 60 })
-      ]);
+      const sourceSelect = document.getElementById('seg-source-select');
+      
+      // Auto-align source according to Intelligence Mode if not manually chosen
+      if (sourceSelect && !sessionStorage.getItem('smartstock_seg_manual_source')) {
+        const intelMode = (window.SmartStockEditorial && typeof window.SmartStockEditorial.getIntelligenceMode === 'function')
+          ? window.SmartStockEditorial.getIntelligenceMode()
+          : (localStorage.getItem('smartstock_intelligence_mode') || 'business');
+        sourceSelect.value = (intelMode === 'technical') ? 'benchmark' : 'catalog';
+      }
 
-      const fb = fallbackSegmentationData();
-      const live = Boolean(summaryRes || (Array.isArray(skusRes) && skusRes.length > 0));
+      const activeSource = sourceSelect ? sourceSelect.value : 'catalog';
       const badge = document.getElementById('seg-source-badge');
-      if (badge) {
-        badge.className = live ? 'ed-badge ed-badge-success' : 'ed-badge ed-badge-warning';
-        badge.textContent = live ? 'Live FastAPI (/segments)' : 'Offline Benchmark Preview';
+      const tableSub = document.getElementById('seg-table-sub');
+      const tableHeaders = document.getElementById('seg-table-headers');
+
+      if (activeSource === 'catalog') {
+        if (badge) {
+          badge.className = 'ed-badge ed-badge-success';
+          badge.textContent = 'My Store Catalog (Live)';
+        }
+        if (tableSub) tableSub.textContent = 'Live segmentation calculated from authenticated store inventory & POS sales transactions';
+        if (tableHeaders) {
+          tableHeaders.innerHTML = `
+            <th class="py-2 pr-3">Product Name &amp; SKU</th>
+            <th class="py-2 pr-3">Category</th>
+            <th class="py-2 pr-3">Segment</th>
+            <th class="py-2 pr-3">Cluster</th>
+            <th class="py-2 pr-3 text-right">Avg Daily</th>
+            <th class="py-2 pr-3 text-right tech-only">CV</th>
+            <th class="py-2 text-right">Policy Tier</th>
+          `;
+        }
+
+        const data = (window.SmartStock && typeof window.SmartStock.fetchStoreSegmentation === 'function')
+          ? await window.SmartStock.fetchStoreSegmentation()
+          : null;
+
+        segCurrentData = data || {
+          data_source: 'catalog',
+          total_skus: 0,
+          matrix: { AX: 0, AY: 0, AZ: 0, BX: 0, BY: 0, BZ: 0, CX: 0, CY: 0, CZ: 0 },
+          chosen_k: 0,
+          silhouette_score: 0.0,
+          cluster_legend: [],
+          skus: []
+        };
+      } else {
+        // Benchmark Dataset Mode
+        if (badge) {
+          badge.className = 'ed-badge ed-badge-neutral';
+          badge.textContent = 'Benchmark Dataset (/skus)';
+        }
+        if (tableSub) tableSub.textContent = 'Filtered rows from 500-SKU research benchmark registry';
+        if (tableHeaders) {
+          tableHeaders.innerHTML = `
+            <th class="py-2 pr-3">Store × Item</th>
+            <th class="py-2 pr-3">Dataset Provenance</th>
+            <th class="py-2 pr-3">Segment</th>
+            <th class="py-2 pr-3">Cluster</th>
+            <th class="py-2 pr-3 text-right">Avg Daily</th>
+            <th class="py-2 pr-3 text-right tech-only">CV</th>
+            <th class="py-2 text-right">Policy Tier</th>
+          `;
+        }
+
+        const [summaryRes, skusRes] = await Promise.all([
+          window.SmartStock ? window.SmartStock.fetchBackendSegmentsSummary() : null,
+          window.SmartStock ? window.SmartStock.fetchBackendSkus({ limit: 500 }) : null
+        ]);
+
+        const benchmarkSkus = Array.isArray(skusRes) && skusRes.length > 0 ? skusRes : [];
+        const matrixCounts = { AX: 48, AY: 36, AZ: 16, BX: 62, BY: 58, BZ: 30, CX: 74, CY: 88, CZ: 88 };
+
+        if (summaryRes && summaryRes.abc_xyz) {
+          Object.keys(matrixCounts).forEach(k => {
+            if (summaryRes.abc_xyz[k] !== undefined) matrixCounts[k] = Number(summaryRes.abc_xyz[k]);
+          });
+        }
+
+        const c0 = summaryRes?.cluster_sizes?.[0] || summaryRes?.cluster_sizes?.['0'] || 298;
+        const c1 = summaryRes?.cluster_sizes?.[1] || summaryRes?.cluster_sizes?.['1'] || 202;
+        const totBenchmark = (summaryRes?.cluster_sizes) ? Object.values(summaryRes.cluster_sizes).reduce((a, b) => a + b, 0) : 500;
+
+        segCurrentData = {
+          data_source: 'benchmark',
+          total_skus: totBenchmark,
+          matrix: matrixCounts,
+          chosen_k: summaryRes?.chosen_k || 2,
+          silhouette_score: summaryRes?.silhouette_score ?? 0.5847,
+          cluster_legend: [
+            { cluster: 0, name: `Cluster 0 • Steady Core (${c0} SKUs)`, color: '#0f382b' },
+            { cluster: 1, name: `Cluster 1 • Fast Drivers (${c1} SKUs)`, color: '#a84a28' }
+          ],
+          skus: benchmarkSkus
+        };
       }
 
-      const skus = (Array.isArray(skusRes) && skusRes.length > 0)
-        ? skusRes
-        : (selectedCell ? fb.skus.filter(function(s) { return (s.abc + s.xyz) === selectedCell; }) : fb.skus);
+      renderCurrentSegmentationView();
+    }
 
-      // Compute matrix cell counts from summaryRes if present, else fallback map
-      const matrixCounts = Object.assign({}, fb.cells);
-      if (summaryRes && summaryRes.abc_xyz) {
-        Object.keys(matrixCounts).forEach(function(k) {
-          if (summaryRes.abc_xyz[k] !== undefined) matrixCounts[k] = Number(summaryRes.abc_xyz[k]);
-        });
-      } else if (summaryRes && Array.isArray(summaryRes.matrix)) {
-        summaryRes.matrix.forEach(function(m) {
-          const code = (m.abc || '') + (m.xyz || '');
-          if (matrixCounts[code] !== undefined) matrixCounts[code] = Number(m.count || 0);
-        });
-      }
+    window.clearMatrixFilter = function() {
+      selectedCell = null;
+      renderCurrentSegmentationView();
+    };
 
-      const sil = summaryRes?.silhouette_score ?? fb.silhouette;
-      const silEl = document.getElementById('seg-sil');
-      if (silEl) silEl.textContent = Number(sil).toFixed(4);
+    function renderCurrentSegmentationView() {
+      if (!segCurrentData) return;
+      const isCatalog = segCurrentData.data_source === 'catalog';
+      const matrixCounts = Object.assign({ AX: 0, AY: 0, AZ: 0, BX: 0, BY: 0, BZ: 0, CX: 0, CY: 0, CZ: 0 }, segCurrentData.matrix);
 
-      const totalSkus = Object.values(matrixCounts).reduce(function(a, b) { return a + b; }, 0);
+      // Reconcile total count with actual matrix sum
+      const totalSkus = Object.values(matrixCounts).reduce((a, b) => a + b, 0);
       const totEl = document.getElementById('seg-total-skus');
-      if (totEl) totEl.textContent = `${totalSkus} SKUs`;
+      if (totEl) totEl.textContent = `${totalSkus} ${isCatalog ? 'Store SKUs' : 'Benchmark SKUs'}`;
 
-      // Render 9-box cells
-      Object.keys(matrixCounts).forEach(function(code) {
+      const silEl = document.getElementById('seg-sil');
+      const silBadge = document.getElementById('seg-sil-badge');
+      const silScore = Number(segCurrentData.silhouette_score ?? 0).toFixed(4);
+      if (silEl) silEl.textContent = silScore;
+      if (silBadge) silBadge.textContent = `Sil ${silScore}`;
+
+      // Render 3x3 Matrix Cells
+      Object.keys(matrixCounts).forEach(code => {
         const el = document.getElementById(`cell-${code}`);
         if (!el) return;
         const active = selectedCell === code;
@@ -265,10 +357,11 @@
             <strong class="font-tabular text-xs">${code}</strong>
             <span class="font-tabular text-base font-bold">${matrixCounts[code]}</span>
           </div>
-          <span class="block text-[10px] truncate mt-0.5" style="opacity:0.85;">${g.title.split('•')[1] || ''}</span>
+          <span class="block text-[10px] truncate mt-0.5" style="opacity:0.85;">${g?.title.split('•')[1] || ''}</span>
         `;
       });
 
+      // Cell advice banner
       const adviceEl = document.getElementById('seg-cell-advice');
       if (adviceEl) {
         if (selectedCell && CELL_GUIDANCE[selectedCell]) {
@@ -279,23 +372,35 @@
             <span class="tech-only font-tabular">${info.tech}</span>
           `;
         } else {
-          adviceEl.textContent = 'Tap any 3×3 matrix box to filter SKUs by revenue importance (A/B/C) and demand steadiness (X/Y/Z).';
+          adviceEl.textContent = isCatalog
+            ? 'Tap any 3×3 matrix box to filter your store products by revenue contribution (A/B/C) and sales steadiness (X/Y/Z).'
+            : 'Tap any 3×3 matrix box to filter benchmark SKUs by revenue importance (A/B/C) and demand steadiness (X/Y/Z).';
         }
       }
 
-      // Render 2D K-Means Scatter SVG (keep all baseline points visible, highlight active segment)
+      // Filter SKUs
+      const allSkus = Array.isArray(segCurrentData.skus) ? segCurrentData.skus : [];
+      const filteredSkus = selectedCell
+        ? allSkus.filter(s => {
+            const seg = (s.segment || ((s.abc || '') + (s.xyz || ''))).trim();
+            return seg === selectedCell;
+          })
+        : allSkus;
+
+      // Render K-Means Scatter
       const svg = document.getElementById('seg-scatter-svg');
       if (svg) {
-        const scatterSource = live ? skus : fb.skus;
-        const maxMean = Math.max.apply(null, scatterSource.map(function(s) { return Number(s.mean_daily ?? s.mean_sales ?? s.avg_sales ?? 10); }).concat([60]));
-        const maxCv = Math.max.apply(null, scatterSource.map(function(s) { return Number(s.cv ?? 0.5); }).concat([1.0]));
-        const ptsHtml = scatterSource.map(function(s) {
-          const code = `${s.abc || ''}${s.xyz || ''}`;
-          const matched = !selectedCell || code === selectedCell;
-          const x = 36 + (Number(s.mean_daily ?? s.mean_sales ?? s.avg_sales ?? 10) / maxMean) * 390;
+        const scatterSource = allSkus.length > 0 ? allSkus : [];
+        const maxMean = Math.max.apply(null, scatterSource.map(s => Number(s.mean_daily ?? s.mean_sales ?? 10)).concat([20]));
+        const maxCv = Math.max.apply(null, scatterSource.map(s => Number(s.cv ?? 0.5)).concat([1.0]));
+
+        const ptsHtml = scatterSource.map(s => {
+          const seg = (s.segment || ((s.abc || '') + (s.xyz || ''))).trim();
+          const matched = !selectedCell || seg === selectedCell;
+          const x = 36 + (Number(s.mean_daily ?? s.mean_sales ?? 1) / maxMean) * 390;
           const y = 185 - (Number(s.cv ?? 0.3) / maxCv) * 155;
           const col = CLUSTER_COLORS[(Number(s.cluster) || 0) % CLUSTER_COLORS.length];
-          return `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${matched ? 5.2 : 3.5}" fill="${col}" opacity="${matched ? 0.88 : 0.22}" stroke="var(--bg-surface)" stroke-width="1" />`;
+          return `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${matched ? 5.5 : 3.5}" fill="${col}" opacity="${matched ? 0.92 : 0.22}" stroke="var(--bg-surface)" stroke-width="1"><title>${SmartStock.escapeHtml(s.name || `Item ${s.item}`)} (${seg})</title></circle>`;
         }).join('');
 
         svg.innerHTML = `
@@ -307,42 +412,116 @@
         `;
       }
 
+      // Render Cluster Legend
       const legendEl = document.getElementById('seg-cluster-legend');
       if (legendEl) {
-        const names = ['Cluster 0 • Steady Core', 'Cluster 1 • Fast Drivers', 'Cluster 2 • Mid Seasonal', 'Cluster 3 • Long Tail'];
-        legendEl.innerHTML = names.map(function(nm, idx) {
-          return `<div class="ed-well p-2 flex items-center gap-2">
-            <span class="w-2.5 h-2.5 rounded-full shrink-0" style="background:${CLUSTER_COLORS[idx]};"></span>
-            <span class="text-[11px] truncate" style="color:var(--text-primary);">${nm}</span>
-          </div>`;
-        }).join('');
+        const clusters = Array.isArray(segCurrentData.cluster_legend) && segCurrentData.cluster_legend.length > 0
+          ? segCurrentData.cluster_legend
+          : [
+              { cluster: 0, name: 'Cluster 0 • Steady Core', color: '#0f382b' },
+              { cluster: 1, name: 'Cluster 1 • High Velocity', color: '#a84a28' }
+            ];
+
+        legendEl.innerHTML = clusters.map((c, idx) => `
+          <div class="ed-well p-2.5 flex items-center gap-2">
+            <span class="w-2.5 h-2.5 rounded-full shrink-0" style="background:${c.color || CLUSTER_COLORS[idx % CLUSTER_COLORS.length]};"></span>
+            <span class="text-[11px] font-semibold truncate" style="color:var(--text-primary);">${SmartStock.escapeHtml(c.name)}</span>
+          </div>
+        `).join('');
       }
 
-      // Populate Drilldown Table
-      document.getElementById('seg-table-title').textContent = selectedCell ? `Segment ${selectedCell} SKUs` : 'Classified SKUs (All Segments)';
-      document.getElementById('seg-row-count').textContent = `${skus.length} shown`;
+      // Populate Table
+      const tableTitle = document.getElementById('seg-table-title');
+      if (tableTitle) {
+        tableTitle.textContent = isCatalog
+          ? (selectedCell ? `My Store • Segment ${selectedCell} Products` : 'My Store Catalog Products')
+          : (selectedCell ? `Benchmark • Segment ${selectedCell} SKUs` : 'Benchmark Dataset SKUs');
+      }
+
+      const badgeWrap = document.getElementById('seg-filter-badge-wrap');
+      const badgeEl = document.getElementById('seg-matrix-filter-badge');
+      if (selectedCell) {
+        if (badgeWrap) badgeWrap.classList.remove('hidden');
+        if (badgeEl) badgeEl.textContent = `Segment ${selectedCell} Filtered`;
+      } else {
+        if (badgeWrap) badgeWrap.classList.add('hidden');
+      }
+
+      const rowCountEl = document.getElementById('seg-row-count');
+      if (rowCountEl) rowCountEl.textContent = `${filteredSkus.length} of ${allSkus.length} shown`;
+
       const tbody = document.getElementById('seg-tbody');
       if (tbody) {
-        tbody.innerHTML = skus.slice(0, 50).map(function(s) {
-          const seg = `${s.abc || '?'}${s.xyz || '?'}`;
-          const tier = String(s.tier || 'R2_REORDER');
-          const tierCls = tier.startsWith('R1') ? 'ed-badge-danger' : (tier.startsWith('R2') ? 'ed-badge-warning' : 'ed-badge-success');
-          return `
+        if (filteredSkus.length === 0) {
+          tbody.innerHTML = `
             <tr>
-              <td class="py-2 pr-3 font-tabular font-semibold" style="color:var(--text-primary);">Store #${Number(s.store) || 0} • Item #${Number(s.item) || 0}</td>
-              <td class="py-2 pr-3 font-tabular font-bold" style="color:var(--accent-primary);">${SmartStock.escapeHtml(seg)}</td>
-              <td class="py-2 pr-3 font-tabular" style="color:var(--text-secondary);">C${Number(s.cluster ?? 0)}</td>
-              <td class="py-2 pr-3 text-right font-tabular">${Number(s.mean_daily ?? s.mean_sales ?? s.avg_sales ?? 0).toFixed(1)}</td>
-              <td class="py-2 pr-3 text-right font-tabular tech-only">${Number(s.cv ?? 0).toFixed(2)}</td>
-              <td class="py-2 text-right"><span class="ed-badge ${tierCls}">${SmartStock.escapeHtml(tier)}</span></td>
+              <td colspan="7" class="py-8 text-center" style="color:var(--text-secondary);">
+                ${selectedCell ? `No products found in segment ${selectedCell}.` : 'No products available.'}
+              </td>
             </tr>
           `;
+          return;
+        }
+
+        tbody.innerHTML = filteredSkus.slice(0, 100).map(s => {
+          const seg = (s.segment || ((s.abc || '?') + (s.xyz || '?'))).trim();
+          const tier = String(s.tier || 'Core');
+          const tierCls = tier === 'Strategic' ? 'ed-badge-success' : (tier === 'Core' ? 'ed-badge-warning' : 'ed-badge-neutral');
+
+          if (isCatalog) {
+            const hasHist = s.has_history !== false;
+            return `
+              <tr>
+                <td class="py-2.5 pr-3 font-semibold" style="color:var(--text-primary);">
+                  <div>${SmartStock.escapeHtml(s.name || 'Catalog Item')}</div>
+                  <div class="text-[10px] font-tabular mt-0.5 flex items-center gap-1.5" style="color:var(--text-secondary);">
+                    <span>${SmartStock.escapeHtml(s.sku || '')}</span>
+                    <span>•</span>
+                    <span>${SmartStock.formatQty(s.stock_on_hand ?? 0)} in stock</span>
+                    ${!hasHist ? '<span class="ed-badge ed-badge-neutral text-[9px] py-0 px-1">Insufficient History</span>' : ''}
+                  </div>
+                </td>
+                <td class="py-2.5 pr-3" style="color:var(--text-secondary);">${SmartStock.escapeHtml(s.category || 'Retail Store')}</td>
+                <td class="py-2.5 pr-3 font-tabular font-bold" style="color:var(--accent-primary);">${SmartStock.escapeHtml(seg)}</td>
+                <td class="py-2.5 pr-3 font-tabular" style="color:var(--text-secondary);">C${Number(s.cluster ?? 0)}</td>
+                <td class="py-2.5 pr-3 text-right font-tabular">${SmartStock.formatQty(s.mean_daily ?? 0, 'units/day')}</td>
+                <td class="py-2.5 pr-3 text-right font-tabular tech-only">${Number(s.cv ?? 0).toFixed(2)}</td>
+                <td class="py-2.5 text-right"><span class="ed-badge ${tierCls}">${SmartStock.escapeHtml(tier)}</span></td>
+              </tr>
+            `;
+          } else {
+            return `
+              <tr>
+                <td class="py-2.5 pr-3 font-tabular font-semibold" style="color:var(--text-primary);">Store #${Number(s.store) || 1} • Item #${Number(s.item) || 1}</td>
+                <td class="py-2.5 pr-3 font-tabular text-[11px]" style="color:var(--text-secondary);">Benchmark /skus Registry</td>
+                <td class="py-2.5 pr-3 font-tabular font-bold" style="color:var(--accent-primary);">${SmartStock.escapeHtml(seg)}</td>
+                <td class="py-2.5 pr-3 font-tabular" style="color:var(--text-secondary);">C${Number(s.cluster ?? 0)}</td>
+                <td class="py-2.5 pr-3 text-right font-tabular">${SmartStock.formatQty(s.mean_daily ?? s.mean_sales ?? 0, 'units/day')}</td>
+                <td class="py-2.5 pr-3 text-right font-tabular tech-only">${Number(s.cv ?? 0).toFixed(2)}</td>
+                <td class="py-2.5 text-right"><span class="ed-badge ${tierCls}">${SmartStock.escapeHtml(tier)}</span></td>
+              </tr>
+            `;
+          }
         }).join('');
       }
     }
 
     document.addEventListener('DOMContentLoaded', loadSegmentation);
-    window.SmartStockPageRender = function() { loadSegmentation(); };
+
+    window.SmartStockPageRender = function() {
+      loadSegmentation();
+    };
+
+    window.addEventListener('smartstock:intelchange', function(e) {
+      if (sessionStorage.getItem('smartstock_seg_manual_source')) return;
+      const mode = e.detail && e.detail.mode;
+      const sourceSelect = document.getElementById('seg-source-select');
+      if (sourceSelect) {
+        sourceSelect.value = (mode === 'technical') ? 'benchmark' : 'catalog';
+        selectedCell = null;
+        loadSegmentation();
+      }
+    });
   </script>
 </body>
 </html>

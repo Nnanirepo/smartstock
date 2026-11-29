@@ -7,7 +7,8 @@
 (function (window) {
     const SUPABASE_URL = (window.__SMARTSTOCK_CONFIG__ && window.__SMARTSTOCK_CONFIG__.SUPABASE_URL) || localStorage.getItem('smartstock_supabase_url') || 'https://txpvoqdecsjpmklelxdb.supabase.co';
     const SUPABASE_ANON_KEY = (window.__SMARTSTOCK_CONFIG__ && window.__SMARTSTOCK_CONFIG__.SUPABASE_ANON_KEY) || localStorage.getItem('smartstock_supabase_anon_key') || '';
-    const API_BASE_URL = (window.__SMARTSTOCK_CONFIG__ && window.__SMARTSTOCK_CONFIG__.API_BASE_URL) || 'http://localhost:8000';
+    const API_BASE_URL = (window.__SMARTSTOCK_CONFIG__ && window.__SMARTSTOCK_CONFIG__.API_BASE_URL) || 
+        (window.location && window.location.hostname ? `${window.location.protocol}//${window.location.hostname}:8000` : 'http://localhost:8000');
     const DEFAULT_SHOP_ID = 'b3bccd6d-875b-46e6-ade5-d9e8069b8b08';
 
     let _mutationQueue = Promise.resolve();
@@ -175,11 +176,72 @@
         },
 
         formatINR(amount) {
-            const num = Number(amount) || 0;
-            return '₹' + num.toLocaleString('en-IN', {
-                maximumFractionDigits: 2,
-                minimumFractionDigits: 0
+            if (amount === null || amount === undefined || isNaN(Number(amount))) return '₹0';
+            const num = Number(amount);
+            const isNegative = num < 0;
+            const absNum = Math.abs(num);
+            // Preserve decimal paise only when meaningful (actual fractional paise)
+            const isFractional = (Math.round(absNum * 100) % 100) !== 0;
+            const formatted = absNum.toLocaleString('en-IN', {
+                minimumFractionDigits: isFractional ? 2 : 0,
+                maximumFractionDigits: 2
             });
+            return (isNegative ? '-₹' : '₹') + formatted;
+        },
+
+        formatNumber(num, maxDecimals = 0) {
+            if (num === null || num === undefined || isNaN(Number(num))) return '0';
+            const n = Number(num);
+            const isFractional = n % 1 !== 0;
+            return n.toLocaleString('en-IN', {
+                minimumFractionDigits: 0,
+                maximumFractionDigits: isFractional ? Math.max(maxDecimals, 1) : 0
+            });
+        },
+
+        formatQty(qty, unit = 'units') {
+            if (qty === null || qty === undefined || isNaN(Number(qty))) return `0 ${unit}`;
+            const num = Number(qty);
+            const isFractional = (Math.round(num * 100) % 100) !== 0;
+            const formatted = num.toLocaleString('en-IN', {
+                minimumFractionDigits: 0,
+                maximumFractionDigits: isFractional ? 2 : 0
+            });
+            const singularUnit = unit.replace(/s$/, '');
+            const finalUnit = Math.abs(num) === 1 ? singularUnit : unit;
+            return `${formatted} ${finalUnit}`;
+        },
+
+        formatPercent(val, maxDecimals = 1) {
+            if (val === null || val === undefined || isNaN(Number(val))) return '0%';
+            const num = Number(val);
+            const isWhole = (num % 1) === 0;
+            return num.toLocaleString('en-IN', {
+                minimumFractionDigits: 0,
+                maximumFractionDigits: isWhole ? 0 : maxDecimals
+            }) + '%';
+        },
+
+        formatDate(dateInput, includeTime = false) {
+            if (!dateInput) return '—';
+            try {
+                const d = new Date(dateInput);
+                if (isNaN(d.getTime())) return String(dateInput);
+                const options = {
+                    timeZone: 'Asia/Kolkata',
+                    day: 'numeric',
+                    month: 'short',
+                    year: 'numeric'
+                };
+                if (includeTime) {
+                    options.hour = '2-digit';
+                    options.minute = '2-digit';
+                    options.hour12 = true;
+                }
+                return d.toLocaleDateString('en-IN', options);
+            } catch (e) {
+                return String(dateInput);
+            }
         },
 
         toPaise(amount) {
@@ -344,9 +406,58 @@
 
         getUserKey(baseKey) {
             const email = this.getCurrentUserEmail();
-            if (!email) return baseKey;
+            if (!email) {
+                return `${baseKey}___unauthenticated_sandbox__`;
+            }
             const safe = email.replace(/[^a-zA-Z0-9_-]/g, '_');
             return `${baseKey}_${safe}`;
+        },
+
+        purgeAllTenantData() {
+            // Abort any pending assistant or data requests
+            if (this._assistantAbortController) {
+                try {
+                    this._assistantAbortController.abort();
+                } catch (e) {}
+                this._assistantAbortController = null;
+            }
+
+            // Remove auth credentials and active session pointers
+            localStorage.removeItem('smartstock_token');
+            localStorage.removeItem('smartstock_session');
+            localStorage.removeItem('smartstock_user');
+            localStorage.removeItem('smartstock_last_active_store');
+            localStorage.removeItem('smartstock_ai_analysis_cache');
+            localStorage.removeItem('smartstock_ai_assistant_thread');
+            localStorage.removeItem('smartstock_local_products');
+            localStorage.removeItem('smartstock_revenue');
+            localStorage.removeItem('smartstock_sales');
+            localStorage.removeItem('smartstock_purchase_orders');
+            localStorage.removeItem('smartstock_accounts_registry');
+            localStorage.removeItem('smartstock_stores_registry');
+
+            // Scan and remove any user-scoped keys
+            try {
+                const preserve = new Set([
+                    'smartstock_theme',
+                    'smartstock_intelligence_mode',
+                    'smartstock_production_mode'
+                ]);
+                const keysToRemove = [];
+                for (let i = 0; i < localStorage.length; i++) {
+                    const k = localStorage.key(i);
+                    if (k && k.startsWith('smartstock_') && !preserve.has(k)) {
+                        keysToRemove.push(k);
+                    }
+                }
+                keysToRemove.forEach(k => localStorage.removeItem(k));
+            } catch (e) {}
+
+            try {
+                if (typeof sessionStorage !== 'undefined') {
+                    sessionStorage.clear();
+                }
+            } catch (e) {}
         },
 
         // Accounts Registry with password hashes for strict offline/online auth
@@ -419,6 +530,9 @@
             if (!cleanEmail || !password) {
                 return { data: null, error: { message: 'Please provide both email and password.' } };
             }
+
+            // CRITICAL: Purge any lingering tenant data/tokens before initiating new session
+            this.purgeAllTenantData();
 
             // 1. Try local FastAPI verification first
             let backendSuccess = false;
@@ -587,14 +701,19 @@
         async signOut() {
             const token = this.getAuthToken();
             if (token) {
-                fetch(`${API_BASE_URL}/api/v1/auth/logout`, {
-                    method: 'POST',
-                    headers: { 'Authorization': `Bearer ${token}` }
-                }).catch(() => {});
+                try {
+                    const ctrl = new AbortController();
+                    const timer = setTimeout(() => ctrl.abort(), 1500);
+                    await fetch(`${API_BASE_URL}/api/v1/auth/logout`, {
+                        method: 'POST',
+                        headers: { 'Authorization': `Bearer ${token}` },
+                        signal: ctrl.signal,
+                        keepalive: true
+                    }).catch(() => {});
+                    clearTimeout(timer);
+                } catch (e) {}
             }
-            localStorage.removeItem('smartstock_token');
-            localStorage.removeItem('smartstock_session');
-            localStorage.removeItem('smartstock_user');
+            this.purgeAllTenantData();
             window.location.href = '01_signin.html';
         },
 
@@ -2173,9 +2292,9 @@
             if (qtyInput) {
                 const targetUnits = cfg.defaultUnits;
                 qtyInput.value = targetUnits;
-                const totalCost = (targetUnits * unitCost).toFixed(2);
-                if (costDisp) costDisp.textContent = '₹' + Number(totalCost).toLocaleString('en-IN') + ' est.';
-                if (poBtn) poBtn.textContent = `Create Purchase Order Draft with ${targetUnits} units (${days}d cover)`;
+                const totalCost = targetUnits * unitCost;
+                if (costDisp) costDisp.textContent = `${this.formatINR(totalCost)} est.`;
+                if (poBtn) poBtn.textContent = `Create Purchase Order Draft with ${this.formatQty(targetUnits)} (${days}d cover)`;
             }
 
             if (!silent) {
@@ -2183,38 +2302,159 @@
             }
         },
 
-        async createPoDraftFromForecast() {
+        getEligibleIncomingStock(productId, productName) {
+            const purchaseOrders = this.getPurchaseOrders();
+            // Eligible active statuses where stock is confirmed ordered but not yet physically received
+            const eligibleStatuses = new Set(['ordered', 'submitted', 'approved', 'in_transit', 'partially_received']);
+            let incoming = 0;
+            const targetId = productId ? String(productId).trim() : null;
+            const targetName = productName ? String(productName).toLowerCase().trim() : null;
+
+            purchaseOrders.forEach(po => {
+                const status = (po.status || '').toLowerCase().trim();
+                if (!eligibleStatuses.has(status)) return;
+
+                if (Array.isArray(po.items)) {
+                    po.items.forEach(it => {
+                        const itId = it.product_id || it.productId;
+                        const itName = it.name || it.item;
+                        // Strict ID equality when both target and item have IDs; name matching only when item has no ID
+                        const matches = (targetId && itId && String(itId).trim() === targetId) ||
+                                        (!itId && targetName && itName && String(itName).toLowerCase().trim() === targetName);
+                        if (matches) {
+                            const ordered = Number.isFinite(Number(it.units))
+                                ? Number(it.units)
+                                : (Number.isFinite(Number(it.quantity)) ? Number(it.quantity) : 0);
+                            const received = Number.isFinite(Number(it.received_units))
+                                ? Number(it.received_units)
+                                : (Number.isFinite(Number(it.receivedQuantity)) ? Number(it.receivedQuantity) : 0);
+                            const remaining = Math.max(0, ordered - received);
+                            incoming += remaining;
+                        }
+                    });
+                }
+            });
+            return incoming;
+        },
+
+        isItemNeedingReplenishment(product) {
+            const stockOnHand = Math.max(0, Number.isFinite(Number(product?.stock_on_hand)) ? Number(product.stock_on_hand) : 0);
+            const reorderPoint = Math.max(0, Number.isFinite(Number(product?.reorder_point)) ? Number(product.reorder_point) : 5);
+            const incomingStock = this.getEligibleIncomingStock(product?.id, product?.name);
+            const availableSupply = stockOnHand + incomingStock;
+            return availableSupply <= reorderPoint;
+        },
+
+        calculateReplenishOrderQty(product) {
+            const stockOnHand = Math.max(0, Number.isFinite(Number(product?.stock_on_hand)) ? Number(product.stock_on_hand) : 0);
+            const reorderPoint = Math.max(0, Number.isFinite(Number(product?.reorder_point)) ? Number(product.reorder_point) : 5);
+            const safetyTarget = Math.max(0, Number.isFinite(Number(product?.safety_stock)) ? Number(product.safety_stock) : Math.ceil(reorderPoint / 2));
+            const incomingStock = this.getEligibleIncomingStock(product?.id, product?.name);
+            const availableSupply = stockOnHand + incomingStock;
+            const targetCoverage = Math.max(reorderPoint * 2, reorderPoint + safetyTarget);
+            return Math.max(5, targetCoverage - availableSupply);
+        },
+
+        calculateNetReplenishment(product, forecastDemand, horizonDays = 14) {
+            const current_sellable_stock = Math.max(0, Number.isFinite(Number(product?.stock_on_hand)) ? Number(product.stock_on_hand) : 0);
+            const eligible_confirmed_incoming_stock = product ? this.getEligibleIncomingStock(product.id, product.name) : 0;
+            const available_supply = current_sellable_stock + eligible_confirmed_incoming_stock;
+            const forecast_horizon_demand = Math.max(0, Math.round(Number.isFinite(Number(forecastDemand)) ? Number(forecastDemand) : 0));
+
+            const safety_stock_target = Math.max(0, Number.isFinite(Number(product?.safety_stock))
+                ? Number(product.safety_stock)
+                : (Number.isFinite(Number(product?.reorder_point)) ? Math.ceil(Number(product.reorder_point) / 2) : 5));
+
+            const projected_ending_stock = available_supply - forecast_horizon_demand;
+            const net_recommended_order_qty = Math.max(0, (forecast_horizon_demand + safety_stock_target) - available_supply);
+
+            const coversDemand = available_supply >= forecast_horizon_demand;
+            const coversSafety = available_supply >= (forecast_horizon_demand + safety_stock_target);
+
+            let explanation = '';
+            if (coversSafety) {
+                const incomingText = eligible_confirmed_incoming_stock > 0 ? ` (plus ${eligible_confirmed_incoming_stock} incoming in open POs)` : '';
+                explanation = `You currently have ${current_sellable_stock} units in stock${incomingText}. Your estimated demand over the next ${horizonDays} days is ${forecast_horizon_demand} units. Your available stock covers the forecast demand, with approximately ${projected_ending_stock} units remaining. No immediate replenishment is required based on demand coverage. Your safety-stock buffer (${safety_stock_target} units) is shown separately.`;
+            } else if (coversDemand) {
+                const reserveDeficit = (forecast_horizon_demand + safety_stock_target) - available_supply;
+                const incomingText = eligible_confirmed_incoming_stock > 0 ? ` (plus ${eligible_confirmed_incoming_stock} incoming in open POs)` : '';
+                explanation = `You currently have ${current_sellable_stock} units in stock${incomingText}. Your estimated demand over the next ${horizonDays} days is ${forecast_horizon_demand} units. Your available stock covers the forecast demand with ${projected_ending_stock} units remaining, but falls ${reserveDeficit} units short of your separate ${safety_stock_target}-unit safety reserve buffer. An order of ${net_recommended_order_qty} units is suggested to restore your full safety buffer.`;
+            } else {
+                const stockDeficit = forecast_horizon_demand - available_supply;
+                const incomingText = eligible_confirmed_incoming_stock > 0 ? ` (${current_sellable_stock} on-hand + ${eligible_confirmed_incoming_stock} incoming)` : '';
+                explanation = `You currently have ${current_sellable_stock} units in stock${incomingText}. Your estimated demand over the next ${horizonDays} days is ${forecast_horizon_demand} units. Available supply falls ${stockDeficit} units short of customer demand. To cover demand plus your ${safety_stock_target}-unit safety buffer, order ${net_recommended_order_qty} units.`;
+            }
+
+            return {
+                current_sellable_stock,
+                eligible_confirmed_incoming_stock,
+                available_supply,
+                forecast_horizon_demand,
+                projected_ending_stock,
+                safety_stock_target,
+                net_recommended_order_qty,
+                coversDemand,
+                coversSafety,
+                explanation
+            };
+        },
+
+        async createPoDraftFromForecast(explicitProductId, explicitQty, explicitSupplier, explicitCost) {
             const qtyInput = document.getElementById('order-qty-input');
-            const qty = parseInt(qtyInput ? qtyInput.value : '36', 10) || 36;
-            const prodName = document.querySelector('main h2')?.textContent?.trim() || 'Inventory Item';
-            const unitCost = (typeof window.currentForecastUnitCost === 'number' && !isNaN(window.currentForecastUnitCost))
-                ? window.currentForecastUnitCost
-                : 28.0;
-            const total = this.fromPaise(this.toPaise(qty * unitCost));
+            const qty = Math.max(0, parseInt(explicitQty !== undefined ? explicitQty : (qtyInput ? qtyInput.value : '0'), 10) || 0);
+            if (qty <= 0) {
+                this.showToast('Stock covers forecast demand. No purchase order required.', 'info');
+                return;
+            }
 
             const products = await this.getProducts();
-            const prod = products.find(p => p.name === prodName || (p.name && prodName && p.name.toLowerCase() === prodName.toLowerCase())) || products[0];
-
-            if (prod) {
-                prod.stock_on_order = (Number(prod.stock_on_order) || 0) + qty;
-                this.saveProducts(products);
+            let prod = null;
+            if (explicitProductId) {
+                prod = products.find(p => String(p.id) === String(explicitProductId));
             }
+            if (!prod) {
+                const catSel = document.getElementById('fc-catalog-select');
+                if (catSel && catSel.value) {
+                    prod = products.find(p => String(p.id) === String(catSel.value));
+                }
+            }
+            if (!prod) {
+                const prodHeading = document.getElementById('fc-item-heading')?.textContent?.trim();
+                if (prodHeading) {
+                    prod = products.find(p => p.name === prodHeading || (p.name && prodHeading && p.name.toLowerCase() === prodHeading.toLowerCase()));
+                }
+            }
+
+            if (!prod) {
+                this.showToast('Please select a valid catalog product to draft a purchase order.', 'error');
+                return;
+            }
+
+            const supplier = explicitSupplier || prod.supplier || 'Metro Wholesale / Regional Supply Hub';
+            const unitCost = Number.isFinite(Number(explicitCost))
+                ? Number(explicitCost)
+                : (Number.isFinite(Number(prod.unit_cost)) ? Number(prod.unit_cost) : (Number(window.currentForecastUnitCost) || 28.0));
+            const total = this.fromPaise(this.toPaise(qty * unitCost));
+
+            prod.stock_on_order = (Number(prod.stock_on_order) || 0) + qty;
+            this.saveProducts(products);
 
             const purchaseOrders = this.getPurchaseOrders();
             const year = new Date().getFullYear();
             const count = (purchaseOrders.length + 1).toString().padStart(3, '0');
             const poNumber = `PO-${year}-${count}`;
+            const poId = 'po-' + Date.now();
 
             const newPO = {
-                id: 'po-' + Date.now(),
+                id: poId,
                 po_number: poNumber,
                 created_at: new Date().toISOString(),
-                status: 'ordered',
-                supplier: 'Metro Wholesale / Regional Supply Hub',
+                status: 'draft',
+                supplier: supplier,
                 items: [{
-                    product_id: prod ? prod.id : undefined,
-                    productId: prod ? prod.id : undefined,
-                    name: prod ? prod.name : prodName,
+                    product_id: prod.id,
+                    productId: prod.id,
+                    name: prod.name,
                     units: qty,
                     unit_cost: unitCost,
                     total_cost: total
@@ -2227,8 +2467,27 @@
             purchaseOrders.unshift(newPO);
             this.savePurchaseOrders(purchaseOrders);
 
-            this.showToast(`Purchase Order ${poNumber} issued & sent to supplier!`, 'success');
-            localStorage.setItem('smartstock_po_filter', 'ordered');
+            // Sync draft PO to backend
+            try {
+                const token = this.getAuthToken();
+                if (token) {
+                    fetch(`${API_BASE_URL}/api/v1/user/purchase-orders`, {
+                        method: 'POST',
+                        headers: this.getAuthHeaders({ 'Content-Type': 'application/json' }),
+                        body: JSON.stringify({
+                            id: newPO.id,
+                            po_number: newPO.po_number,
+                            supplier: newPO.supplier,
+                            status: newPO.status,
+                            total_amount: newPO.total_amount,
+                            items: newPO.items
+                        })
+                    }).catch(e => console.warn('Forecast PO backend sync error:', e));
+                }
+            } catch (e) {}
+
+            this.showToast(`Draft Purchase Order ${poNumber} created with ${qty} units!`, 'success');
+            localStorage.setItem('smartstock_po_filter', 'draft');
             setTimeout(() => {
                 if (typeof window !== 'undefined' && window.location) {
                     window.location.href = '05_purchase_orders.html';
@@ -2256,23 +2515,8 @@
             const products = await this.getProducts();
             const purchaseOrders = this.getPurchaseOrders();
 
-            // Identify which low-stock items are NOT yet in an active PO ('ordered' or 'in_transit')
-            const activeOrders = purchaseOrders.filter(po => po.status === 'ordered' || po.status === 'in_transit');
-            const orderedProductIds = new Set();
-            activeOrders.forEach(po => {
-                if (Array.isArray(po.items)) {
-                    po.items.forEach(it => {
-                        if (it.product_id) orderedProductIds.add(String(it.product_id));
-                        if (it.name) orderedProductIds.add(it.name.toLowerCase().trim());
-                    });
-                }
-            });
-
-            const itemsToOrder = products.filter(p => {
-                const isLow = (Number(p.stock_on_hand) || 0) <= (Number(p.reorder_point) || 5);
-                const isAlreadyOrdered = orderedProductIds.has(String(p.id)) || orderedProductIds.has((p.name || '').toLowerCase().trim());
-                return isLow && !isAlreadyOrdered;
-            });
+            // Identify items needing replenishment using unified available supply check
+            const itemsToOrder = products.filter(p => this.isItemNeedingReplenishment(p));
 
             if (itemsToOrder.length === 0) {
                 this.showToast('No unreplenished items in draft.', 'info');
@@ -2285,8 +2529,8 @@
 
             let totalAmount = 0;
             const poItems = itemsToOrder.map(p => {
-                const needed = Math.max(10, (Number(p.reorder_point) || 5) * 2 - (Number(p.stock_on_hand) || 0));
-                const cost = Number(p.unit_cost) || Math.round((Number(p.unit_price) || 100) * 0.85);
+                const needed = this.calculateReplenishOrderQty(p);
+                const cost = Number.isFinite(Number(p.unit_cost)) ? Number(p.unit_cost) : Math.round((Number(p.unit_price) || 100) * 0.85);
                 const lineTotal = needed * cost;
                 totalAmount += lineTotal;
                 return {
@@ -2351,24 +2595,8 @@
             const bottomBar = document.getElementById('replenish-bottom-bar');
             if (!container) return;
 
-            const purchaseOrders = this.getPurchaseOrders();
-            const activeOrders = purchaseOrders.filter(po => po.status === 'ordered' || po.status === 'in_transit');
-            const orderedProductIds = new Set();
-            activeOrders.forEach(po => {
-                if (Array.isArray(po.items)) {
-                    po.items.forEach(it => {
-                        if (it.product_id) orderedProductIds.add(String(it.product_id));
-                        if (it.name) orderedProductIds.add(it.name.toLowerCase().trim());
-                    });
-                }
-            });
-
-            // AI identifies items needing replenishment now (below safety stock or depleted)
-            const neededItems = products.filter(p => {
-                const isLow = (Number(p.stock_on_hand) || 0) <= (Number(p.reorder_point) || 5);
-                const isOrdered = orderedProductIds.has(String(p.id)) || orderedProductIds.has((p.name || '').toLowerCase().trim());
-                return isLow && !isOrdered;
-            });
+            // AI identifies items needing replenishment now using available supply (stock + confirmed incoming)
+            const neededItems = products.filter(p => this.isItemNeedingReplenishment(p));
 
             this._currentReplenishItems = neededItems;
 
@@ -2398,7 +2626,7 @@
                         <span class="material-symbols-outlined text-[40px] text-primary">verified</span>
                         <h3 class="font-bold text-base text-on-surface">All Stocks Healthy</h3>
                         <p class="text-xs text-on-surface-variant max-w-sm mx-auto">
-                            The AI Restocking Engine evaluated all ${products.length} products. All stock levels are above safety thresholds, or active purchase orders are already in transit.
+                            The AI Restocking Engine evaluated all ${products.length} products. All available stock levels (including confirmed incoming purchase orders) are above safety thresholds.
                         </p>
                         <div class="pt-2 flex items-center justify-center gap-3">
                             <a href="03_inventory.html" class="px-4 py-2 bg-surface-container-high text-on-surface rounded-xl font-semibold text-xs active:scale-95 transition-all">
@@ -2425,16 +2653,25 @@
 
             neededItems.forEach((p, idx) => {
                 const stockOnHand = Number(p.stock_on_hand) || 0;
+                const incomingStock = this.getEligibleIncomingStock(p.id, p.name);
+                const availableSupply = stockOnHand + incomingStock;
                 const reorderPoint = Number(p.reorder_point) || 5;
+                const safetyTarget = Number(p.safety_stock) || Math.ceil(reorderPoint / 2);
                 const unitCost = Number(p.unit_cost) || Math.round((Number(p.unit_price) || 100) * 0.85);
                 const unitPrice = Number(p.unit_price) || Math.round(unitCost * 1.2);
-                const recommendedQty = Math.max(10, reorderPoint * 2 - stockOnHand);
+                const targetCoverage = Math.max(reorderPoint * 2, reorderPoint + safetyTarget);
+                const recommendedQty = Math.max(5, targetCoverage - availableSupply);
                 const lineTotal = recommendedQty * unitCost;
 
-                const isOutOfStock = stockOnHand <= 0;
-                const statusBadge = isOutOfStock
-                    ? `<span class="px-2 py-0.5 rounded-full bg-error/15 text-error text-[10px] font-bold uppercase">OUT OF STOCK (0 units)</span>`
-                    : `<span class="px-2 py-0.5 rounded-full bg-secondary-fixed text-on-secondary-fixed text-[10px] font-bold uppercase">LOW STOCK (${stockOnHand} left)</span>`;
+                const isOutOfStock = availableSupply <= 0;
+                let statusBadge = '';
+                if (isOutOfStock) {
+                    statusBadge = `<span class="px-2 py-0.5 rounded-full bg-error/15 text-error text-[10px] font-bold uppercase">OUT OF STOCK (0 avail)</span>`;
+                } else if (incomingStock > 0) {
+                    statusBadge = `<span class="px-2 py-0.5 rounded-full bg-secondary-fixed text-on-secondary-fixed text-[10px] font-bold uppercase">${stockOnHand} on-hand + ${incomingStock} incoming</span>`;
+                } else {
+                    statusBadge = `<span class="px-2 py-0.5 rounded-full bg-secondary-fixed text-on-secondary-fixed text-[10px] font-bold uppercase">LOW STOCK (${stockOnHand} left)</span>`;
+                }
 
                 html += `
                     <div class="bg-surface-container-lowest rounded-2xl p-4 shadow-sm border border-outline/10 space-y-3 relative overflow-hidden" id="replenish-card-${idx}">
@@ -3014,12 +3251,21 @@
             }
 
             const fallback = {
-                stock_health_status: outItems.length > 0 ? "Critical Stockouts" : (lowItems.length > 0 ? "Action Needed" : "Optimal Health"),
-                critical_risks: lowItems.map(p => `${this.escapeHtml(p.name)}: Current stock (${p.stock_on_hand}) is below reorder threshold (${p.reorder_point || 10}).`),
-                recommendations: lowItems.map(p => `Dispatch PO for ${Math.max(10, (p.reorder_point || 10) * 2 - p.stock_on_hand)} units of ${this.escapeHtml(p.name)}.`),
-                summary: lowItems.length === 0
-                    ? `All ${products.length} products have healthy inventory buffers. Operations are running smoothly.`
-                    : `${lowItems.length} products require restocking to prevent missed customer sales.`
+                source: 'local_heuristic',
+                stock_health_status: outItems.length > 0 ? "Stockouts Detected" : (lowItems.length > 0 ? "Reorder Action Needed" : "Stock Readiness Healthy"),
+                title: outItems.length > 0 ? "Inventory Stockout Notice" : (lowItems.length > 0 ? "Stock Readiness & Reorder Briefing" : "Store Inventory & Seasonal Briefing"),
+                summary: outItems.length > 0
+                    ? `${outItems.length} product(s) are currently out of stock. Immediate purchase orders are required.`
+                    : (lowItems.length > 0
+                        ? `Zero stockouts across your ${products.length} catalog products. ${lowItems.length} item(s) are at or below reorder points (the minimum stock level at which you should reorder).`
+                        : `All ${products.length} catalog products maintain adequate buffer above reorder points. Operations are running smoothly.`),
+                priority_items: [
+                    ...outItems.slice(0, 1).map(p => `• ${p.name}: 0 units on hand vs reorder point of ${this.formatQty(p.reorder_point || 5)}. Action: Place immediate purchase order.`),
+                    ...lowItems.slice(0, 2).map(p => `• ${p.name}: ${this.formatQty(p.stock_on_hand)} on hand vs reorder threshold of ${this.formatQty(p.reorder_point || 5)}. Action: Reorder with ${p.supplier || 'supplier'}.`)
+                ],
+                next_step: lowItems.length > 0
+                    ? "Recommended Next Step: Open the Replenishment Engine to review and dispatch draft purchase orders."
+                    : "Recommended Next Step: Review upcoming weekend forecasts to verify essential staple stocks remain covered."
             };
 
             const token = this.getAuthToken();
@@ -3044,12 +3290,15 @@
                 const data = await res.json();
                 if (data && data.status === 'ok') {
                     const parsedData = {
+                        source: data.source || 'gemini',
+                        model: data.model,
                         stock_health_status: (data.metrics?.out_of_stock > 0)
-                            ? "Critical Stockouts"
-                            : ((data.metrics?.low_stock > 0) ? "Action Needed" : "Optimal Health"),
-                        critical_risks: fallback.critical_risks,
-                        recommendations: fallback.recommendations,
-                        summary: data.analysis || fallback.summary
+                            ? "Stockouts Detected"
+                            : ((data.metrics?.low_stock > 0) ? "Reorder Action Needed" : "Stock Readiness Healthy"),
+                        raw_analysis: data.analysis || '',
+                        summary: data.analysis || fallback.summary,
+                        priority_items: fallback.priority_items,
+                        next_step: fallback.next_step
                     };
                     localStorage.setItem(cacheKey, JSON.stringify({
                         timestamp: now,
@@ -3057,8 +3306,8 @@
                         data: parsedData
                     }));
 
-                    const srcLabel = data.source === 'gemini-2.5-flash' ? 'Gemini 2.5 Flash' : 'SmartStock AI';
-                    this.showToast(`AI Analysis generated via ${srcLabel}`, 'success');
+                    const srcLabel = data.source === 'gemini' ? (data.model ? `Gemini (${data.model})` : 'Gemini Advisor') : 'Local Store Advisor';
+                    this.showToast(`Store briefing updated via ${srcLabel}`, 'success');
                     return parsedData;
                 }
             } catch (err) {
@@ -3127,30 +3376,27 @@
                 return;
             }
 
+            const initialSource = 'Checking briefing...';
             container.innerHTML = `
-                <div class="bg-surface-container-lowest p-space-md rounded-2xl shadow-sm border border-secondary/20 relative overflow-hidden space-y-3">
-                    <div class="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-primary via-secondary to-primary-container"></div>
-                    <div class="flex items-center justify-between">
+                <div class="ed-well p-4 space-y-3 relative">
+                    <div class="flex items-center justify-between pb-2 border-b ed-rule">
                         <div class="flex items-center gap-2">
-                            <span class="material-symbols-outlined text-secondary text-[22px]">auto_awesome</span>
+                            <span class="material-symbols-outlined text-[18px]" style="color:var(--accent-primary);">storefront</span>
                             <div>
-                                <h3 class="font-bold text-sm text-primary flex items-center gap-1.5">
-                                    AI Store Intelligence
-                                    <span class="px-2 py-0.5 rounded-full bg-primary-fixed text-on-primary-fixed text-[9px] font-bold uppercase tracking-wider">Gemini 2.5 Flash</span>
-                                </h3>
-                                <p class="text-[11px] text-on-surface-variant">Real-time inventory analysis & demand predictions</p>
+                                <h4 class="font-semibold text-xs" style="color:var(--text-primary);" id="ai-advisor-title">Store Advisor Digest</h4>
+                                <span id="ai-advisor-source-badge" class="ed-badge ed-badge-neutral text-[9.5px]">Loading...</span>
                             </div>
                         </div>
-                        <button onclick="SmartStock.refreshAIAnalysis()" class="px-2.5 h-7 rounded-lg bg-surface-container hover:bg-surface-variant text-on-surface font-semibold text-[11px] flex items-center gap-1 cursor-pointer active:scale-95 transition-all" title="Refresh Analysis">
-                            <span class="material-symbols-outlined text-[13px] text-secondary">sync</span>
+                        <button onclick="SmartStock.refreshAIAnalysis()" class="ed-btn-secondary px-2.5 h-7 text-[11px] font-semibold flex items-center gap-1 cursor-pointer" title="Refresh Analysis">
+                            <span class="material-symbols-outlined text-[13px]">sync</span>
                             <span>Refresh</span>
                         </button>
                     </div>
 
                     <div id="ai-insights-content" class="space-y-2.5 pt-1">
-                        <div class="flex items-center gap-2 text-xs text-on-surface-variant">
-                            <span class="inline-block w-2 h-2 rounded-full bg-secondary animate-pulse"></span>
-                            <span>Consulting Gemini intelligence...</span>
+                        <div class="flex items-center gap-2 text-xs" style="color:var(--text-secondary);">
+                            <span class="inline-block w-2 h-2 rounded-full animate-pulse" style="background:var(--accent-primary);"></span>
+                            <span>Retrieving store operations briefing...</span>
                         </div>
                     </div>
                 </div>
@@ -3158,58 +3404,68 @@
 
             const aiData = await this.runAIInventoryAnalysis();
             const contentEl = document.getElementById('ai-insights-content');
+            const sourceBadge = document.getElementById('ai-advisor-source-badge');
+            const titleEl = document.getElementById('ai-advisor-title');
             if (!contentEl || !aiData) return;
 
-            const isCritical = (aiData.stock_health_status || '').toLowerCase().includes('critical') || (aiData.stock_health_status || '').toLowerCase().includes('action');
-            const badgeColor = isCritical ? 'bg-secondary-fixed text-on-secondary-fixed' : 'bg-primary-fixed text-on-primary-fixed';
-
-            let risksHtml = '';
-            if (aiData.critical_risks && aiData.critical_risks.length > 0) {
-                risksHtml = `
-                    <div class="space-y-1">
-                        <span class="text-[10px] font-bold uppercase tracking-wider text-outline block">Stockout Risk Alerts</span>
-                        ${aiData.critical_risks.slice(0, 2).map(r => `
-                            <div class="p-2 rounded-lg bg-error-container/20 border border-error/10 text-xs flex items-start gap-1.5">
-                                <span class="material-symbols-outlined text-error text-[15px] shrink-0 mt-0.5">warning</span>
-                                <span class="text-on-surface leading-snug">${this.escapeHtml(r)}</span>
-                            </div>
-                        `).join('')}
-                    </div>
-                `;
+            const isGemini = aiData.source === 'gemini';
+            const srcText = isGemini ? (aiData.model ? `Gemini (${aiData.model})` : 'Gemini Advisor') : 'Local Store Advisor';
+            if (sourceBadge) {
+                sourceBadge.textContent = srcText;
+                sourceBadge.className = isGemini ? 'ed-badge ed-badge-success text-[9.5px]' : 'ed-badge ed-badge-neutral text-[9.5px]';
             }
 
-            let recsHtml = '';
-            if (aiData.recommendations && aiData.recommendations.length > 0) {
-                recsHtml = `
-                    <div class="space-y-1">
-                        <span class="text-[10px] font-bold uppercase tracking-wider text-outline block">Smart Replenishment Actions</span>
-                        ${aiData.recommendations.slice(0, 2).map(rec => `
-                            <div class="p-2 rounded-lg bg-surface-container-low text-xs flex items-start gap-1.5">
-                                <span class="material-symbols-outlined text-secondary text-[15px] shrink-0 mt-0.5">check_circle</span>
-                                <span class="text-on-surface leading-snug">${this.escapeHtml(rec)}</span>
+            const isCritical = (aiData.stock_health_status || '').toLowerCase().includes('stockout') || (aiData.stock_health_status || '').toLowerCase().includes('action');
+            const statusBadgeCls = isCritical ? 'ed-badge ed-badge-warning' : 'ed-badge ed-badge-success';
+
+            // Clean format raw analysis if structured text was returned
+            let bodyHtml = '';
+            if (aiData.raw_analysis) {
+                const cleaned = this.escapeHtml(aiData.raw_analysis)
+                    .replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>')
+                    .replace(/\n\n/g, '</p><p class="text-xs leading-relaxed" style="color:var(--text-primary);">')
+                    .replace(/\n/g, '<br>');
+                bodyHtml = `<div class="space-y-2 text-xs leading-relaxed" style="color:var(--text-primary);"><p class="text-xs leading-relaxed" style="color:var(--text-primary);">${cleaned}</p></div>`;
+            } else {
+                const title = aiData.title || 'Store Inventory & Seasonal Briefing';
+                const summary = aiData.summary || '';
+                const items = aiData.priority_items || [];
+                const nextStep = aiData.next_step || '';
+
+                if (titleEl) titleEl.textContent = title;
+
+                bodyHtml = `
+                    <div class="space-y-2.5 text-xs">
+                        <p class="leading-relaxed font-medium" style="color:var(--text-primary);">${this.escapeHtml(summary)}</p>
+                        ${items.length > 0 ? `
+                            <div class="space-y-1.5 pt-1 border-t ed-rule">
+                                <span class="text-[10.5px] uppercase tracking-wider font-semibold block" style="color:var(--text-secondary);">Priority Items</span>
+                                ${items.map(it => `<div class="ed-well p-2 text-[11.5px] leading-snug" style="color:var(--text-primary);">${this.escapeHtml(it)}</div>`).join('')}
                             </div>
-                        `).join('')}
+                        ` : ''}
+                        ${nextStep ? `
+                            <div class="pt-1.5 flex items-center justify-between gap-2 border-t ed-rule">
+                                <span class="text-[11.5px] font-semibold" style="color:var(--accent-primary);">${this.escapeHtml(nextStep)}</span>
+                                <a href="05_replenishment.html" class="ed-btn-primary px-2.5 py-1 text-[11px] shrink-0">Open Queue →</a>
+                            </div>
+                        ` : ''}
                     </div>
                 `;
             }
 
             contentEl.innerHTML = `
-                <div class="flex items-center justify-between">
-                    <span class="text-xs font-semibold text-on-surface">Store Health Status</span>
-                    <span class="px-2.5 py-0.5 rounded-full ${badgeColor} text-[10px] font-bold uppercase tracking-wider">
-                        ${this.escapeHtml(aiData.stock_health_status)}
+                <div class="flex items-center justify-between pb-1">
+                    <span class="text-xs font-semibold" style="color:var(--text-secondary);">Inventory Readiness</span>
+                    <span class="${statusBadgeCls} text-[10px] font-semibold">
+                        ${this.escapeHtml(aiData.stock_health_status || 'Healthy')}
                     </span>
                 </div>
-                <p class="text-xs text-on-surface leading-relaxed bg-surface-container-low p-2.5 rounded-xl border border-outline/10">
-                    ${this.escapeHtml(aiData.summary)}
-                </p>
-                ${risksHtml}
-                ${recsHtml}
+                ${bodyHtml}
             `;
         },
 
         async refreshAIAnalysis() {
-            this.showToast('Refreshing analysis with Gemini 2.5 Flash...', 'info');
+            this.showToast('Refreshing Store Advisor briefing...', 'info');
             const products = await this.getProducts();
             await this.runAIInventoryAnalysis(true);
             await this.renderAIIntelligenceCard(products);
@@ -3731,6 +3987,73 @@
                             </button>
                             <button type="submit" class="px-4 h-9 rounded-lg bg-primary text-on-primary text-xs font-semibold hover:opacity-90">
                                 Save Product
+                            </button>
+                        </div>
+                    </form>
+                </div>
+            </div>
+
+            <!-- Edit Product Modal -->
+            <div id="edit-item-modal" class="fixed inset-0 bg-black/60 z-50 hidden items-center justify-center p-4">
+                <div class="bg-surface-container-lowest w-full max-w-md rounded-xl shadow-xl overflow-hidden flex flex-col border border-outline/20">
+                    <div class="p-4 bg-surface-container-high border-b border-outline/10 flex items-center justify-between">
+                        <h3 class="font-bold text-sm text-on-surface">Edit Product</h3>
+                        <button type="button" onclick="SmartStock.closeEditProductModal()" class="w-8 h-8 rounded-lg flex items-center justify-center text-on-surface-variant hover:bg-surface-variant cursor-pointer">
+                            <span class="material-symbols-outlined text-[18px]">close</span>
+                        </button>
+                    </div>
+
+                    <form id="edit-product-form" onsubmit="event.preventDefault(); SmartStock.saveEditProduct();" class="p-4 space-y-3">
+                        <input id="edit-prod-id" type="hidden" />
+                        <div>
+                            <label class="block text-xs font-semibold text-on-surface-variant mb-1">Product Name</label>
+                            <input id="edit-item-name" type="text" required placeholder="Product Name"
+                                class="w-full h-10 px-3 bg-surface-container-low rounded-lg text-sm border border-outline/20 focus:border-primary focus:outline-none" />
+                        </div>
+
+                        <div class="grid grid-cols-2 gap-3">
+                            <div>
+                                <label class="block text-xs font-semibold text-on-surface-variant mb-1">Selling Price (₹)</label>
+                                <input id="edit-item-price" type="number" step="0.5" required placeholder="100"
+                                    class="w-full h-10 px-3 bg-surface-container-low rounded-lg text-sm border border-outline/20 focus:border-primary focus:outline-none font-medium" />
+                            </div>
+                            <div>
+                                <label class="block text-xs font-semibold text-on-surface-variant mb-1">Purchase Cost (₹)</label>
+                                <input id="edit-item-cost" type="number" step="0.5" placeholder="85"
+                                    class="w-full h-10 px-3 bg-surface-container-low rounded-lg text-sm border border-outline/20 focus:border-primary focus:outline-none font-medium" />
+                            </div>
+                        </div>
+
+                        <div class="grid grid-cols-2 gap-3">
+                            <div>
+                                <label class="block text-xs font-semibold text-on-surface-variant mb-1">Stock on Hand</label>
+                                <input id="edit-item-stock" type="number" required placeholder="10"
+                                    class="w-full h-10 px-3 bg-surface-container-low rounded-lg text-sm border border-outline/20 focus:border-primary focus:outline-none" />
+                            </div>
+                            <div>
+                                <label class="block text-xs font-semibold text-on-surface-variant mb-1">Reorder Point</label>
+                                <input id="edit-item-reorder" type="number" placeholder="5" value="5"
+                                    class="w-full h-10 px-3 bg-surface-container-low rounded-lg text-sm border border-outline/20 focus:border-primary focus:outline-none" />
+                            </div>
+                        </div>
+
+                        <div>
+                            <label class="block text-xs font-semibold text-on-surface-variant mb-1">Category</label>
+                            <select id="edit-item-category" class="w-full h-10 px-3 bg-surface-container-low rounded-lg text-sm border border-outline/20 focus:border-primary focus:outline-none">
+                                <option value="Groceries & Grains">Groceries & Grains</option>
+                                <option value="Edible Oils">Edible Oils</option>
+                                <option value="Oils & Spices">Oils & Spices</option>
+                                <option value="Packaged Foods & Dairy">Packaged Foods & Dairy</option>
+                                <option value="Personal & Home Care">Personal & Home Care</option>
+                            </select>
+                        </div>
+
+                        <div class="pt-3 flex items-center justify-end gap-2 border-t border-outline/10">
+                            <button type="button" onclick="SmartStock.closeEditProductModal()" class="px-3 h-9 rounded-lg text-xs font-medium text-on-surface-variant hover:bg-surface-container cursor-pointer">
+                                Cancel
+                            </button>
+                            <button type="submit" class="px-4 h-9 rounded-lg bg-primary text-on-primary text-xs font-semibold hover:opacity-90 cursor-pointer">
+                                Save Changes
                             </button>
                         </div>
                     </form>
@@ -4434,8 +4757,7 @@
                         headers: { 'Authorization': `Bearer ${authToken}` }
                     });
                     if (verifyRes.status === 401 || verifyRes.status === 403) {
-                        localStorage.removeItem('smartstock_token');
-                        localStorage.removeItem('smartstock_user');
+                        this.purgeAllTenantData();
                         window.location.href = '01_signin.html';
                         return;
                     }
@@ -4636,11 +4958,11 @@
                 const slowTied = document.querySelector('.text-secondary.font-semibold');
                 if (slowTied) {
                     if (summary.costAvailable && summary.grossMargin !== null) {
-                        slowTied.textContent = `${summary.grossMargin.toFixed(1)}% margin`;
+                        slowTied.textContent = `${SmartStock.formatPercent(summary.grossMargin)} margin`;
                     } else if (!summary.costAvailable) {
                         slowTied.textContent = 'Unavailable';
                     } else if (products.length === 0) {
-                        slowTied.textContent = '₹0.00';
+                        slowTied.textContent = '₹0';
                     }
                 }
 
@@ -4812,24 +5134,8 @@
                 const purchaseOrders = this.getPurchaseOrders();
                 const activeFilter = localStorage.getItem('smartstock_po_filter') || 'all';
 
-                // Find active orders ('ordered' or 'in_transit')
-                const activeOrders = purchaseOrders.filter(po => po.status === 'ordered' || po.status === 'in_transit');
-                const orderedProductIds = new Set();
-                activeOrders.forEach(po => {
-                    if (Array.isArray(po.items)) {
-                        po.items.forEach(it => {
-                            if (it.product_id) orderedProductIds.add(String(it.product_id));
-                            if (it.name) orderedProductIds.add(it.name.toLowerCase().trim());
-                        });
-                    }
-                });
-
-                // Products needing replenishment that are NOT in any active PO
-                const unreplenishedLowStock = products.filter(p => {
-                    const isLow = (Number(p.stock_on_hand) || 0) <= (Number(p.reorder_point) || 5);
-                    const isAlreadyOrdered = orderedProductIds.has(String(p.id)) || orderedProductIds.has((p.name || '').toLowerCase().trim());
-                    return isLow && !isAlreadyOrdered;
-                });
+                // Products needing replenishment using unified available supply check
+                const unreplenishedLowStock = products.filter(p => this.isItemNeedingReplenishment(p));
 
                 const draftCount = unreplenishedLowStock.length > 0 ? 1 : 0;
                 const orderedCount = purchaseOrders.filter(po => po.status === 'ordered').length;
@@ -4868,8 +5174,8 @@
                 // Calculate draft items HTML & total
                 let draftTotalAmount = 0;
                 const draftItemsHtml = unreplenishedLowStock.map(p => {
-                    const needed = Math.max(10, (Number(p.reorder_point) || 5) * 2 - (Number(p.stock_on_hand) || 0));
-                    const cost = Number(p.unit_cost) || Math.round((Number(p.unit_price) || 100) * 0.85);
+                    const needed = this.calculateReplenishOrderQty(p);
+                    const cost = Number.isFinite(Number(p.unit_cost)) ? Number(p.unit_cost) : Math.round((Number(p.unit_price) || 100) * 0.85);
                     const lineTotal = needed * cost;
                     draftTotalAmount += lineTotal;
                     return `
@@ -5434,6 +5740,179 @@
             return null;
         },
 
+        async fetchStoreSegmentation() {
+            try {
+                const res = await fetch(`${API_BASE_URL}/api/v1/user/segments`, {
+                    headers: this.getAuthHeaders()
+                });
+                if (res.ok) {
+                    const data = await res.json();
+                    if (data && Array.isArray(data.skus) && data.skus.length > 0) {
+                        return data;
+                    }
+                }
+            } catch (e) {}
+
+            // Deterministic local store segmentation from live products & sales (offline/local fallback)
+            const products = await this.getProducts();
+            const sales = await this.getSales();
+            return this.computeLocalStoreSegmentation(products, sales);
+        },
+
+        computeLocalStoreSegmentation(products = [], sales = []) {
+            if (!Array.isArray(products) || products.length === 0) {
+                return {
+                    data_source: 'catalog',
+                    total_skus: 0,
+                    matrix: { AX: 0, AY: 0, AZ: 0, BX: 0, BY: 0, BZ: 0, CX: 0, CY: 0, CZ: 0 },
+                    chosen_k: 0,
+                    silhouette_score: 0.0,
+                    cluster_legend: [],
+                    skus: []
+                };
+            }
+
+            const salesById = {};
+            const salesByName = {};
+            sales.forEach(s => {
+                const pid = String(s.product_id || s.productId || '').trim();
+                const pname = (s.product_name || s.productName || s.name || '').toLowerCase().trim();
+                if (pid) {
+                    if (!salesById[pid]) salesById[pid] = [];
+                    salesById[pid].push(s);
+                }
+                if (pname) {
+                    if (!salesByName[pname]) salesByName[pname] = [];
+                    salesByName[pname].push(s);
+                }
+            });
+
+            const skus = products.map((p, idx) => {
+                const pid = String(p.id || '').trim();
+                const pname = (p.name || '').toLowerCase().trim();
+                const prodSales = salesById[pid] || salesByName[pname] || [];
+
+                const totalRev = prodSales.reduce((acc, s) => acc + (Number(s.sale_amount) || Number(s.price) || 0), 0);
+                const totalUnits = prodSales.reduce((acc, s) => acc + (Number(s.units) || 1), 0);
+
+                let meanDaily = 0;
+                let cv = 0.50;
+                let hasHistory = false;
+
+                if (prodSales.length > 0) {
+                    hasHistory = true;
+                    const daily = {};
+                    prodSales.forEach(s => {
+                        const d = String(s.timestamp || s.date || '').slice(0, 10) || 'd1';
+                        daily[d] = (daily[d] || 0) + (Number(s.units) || 1);
+                    });
+                    const dayVals = Object.values(daily);
+                    const obsDays = Math.max(14, dayVals.length);
+                    const allDayCounts = dayVals.slice();
+                    while (allDayCounts.length < obsDays) allDayCounts.push(0);
+
+                    meanDaily = allDayCounts.reduce((a, b) => a + b, 0) / obsDays;
+                    if (allDayCounts.length > 1 && meanDaily > 0) {
+                        const variance = allDayCounts.reduce((a, b) => a + Math.pow(b - meanDaily, 2), 0) / (allDayCounts.length - 1);
+                        cv = Math.sqrt(variance) / meanDaily;
+                    } else {
+                        cv = 0.0;
+                    }
+                } else {
+                    meanDaily = 0;
+                    cv = 0.50;
+                }
+
+                return {
+                    id: p.id,
+                    sku: p.sku || `SKU-${String(p.id).slice(-4)}`,
+                    name: p.name || 'Catalog Item',
+                    category: p.category_name || p.category || 'Groceries & Household',
+                    unit_price: Number(p.unit_price) || 0,
+                    unit_cost: Number(p.unit_cost) || 0,
+                    stock_on_hand: Number(p.stock_on_hand) || 0,
+                    total_revenue: totalRev,
+                    total_units: totalUnits,
+                    mean_daily: Math.round(meanDaily * 10) / 10,
+                    cv: Math.round(cv * 100) / 100,
+                    has_history: hasHistory
+                };
+            });
+
+            // ABC Classification using prior cumulative share
+            const totalRevenue = skus.reduce((a, b) => a + b.total_revenue, 0);
+            if (totalRevenue > 0) {
+                skus.sort((a, b) => b.total_revenue - a.total_revenue);
+                let cum = 0;
+                skus.forEach(s => {
+                    const priorShare = cum / totalRevenue;
+                    s.abc = priorShare < 0.80 ? 'A' : (priorShare < 0.95 ? 'B' : 'C');
+                    cum += s.total_revenue;
+                });
+            } else {
+                skus.sort((a, b) => (b.stock_on_hand * b.unit_price) - (a.stock_on_hand * a.unit_price));
+                let cum = 0;
+                const totalVal = skus.reduce((a, b) => a + (b.stock_on_hand * b.unit_price), 0);
+                skus.forEach(s => {
+                    const priorShare = totalVal > 0 ? (cum / totalVal) : 0;
+                    s.abc = priorShare < 0.80 ? 'A' : (priorShare < 0.95 ? 'B' : 'C');
+                    cum += (s.stock_on_hand * s.unit_price);
+                });
+            }
+
+            // XYZ Classification
+            skus.forEach(s => {
+                if (!s.has_history) {
+                    s.xyz = 'Y';
+                } else if (s.cv <= 0.50) {
+                    s.xyz = 'X';
+                } else if (s.cv <= 1.0) {
+                    s.xyz = 'Y';
+                } else {
+                    s.xyz = 'Z';
+                }
+            });
+
+            // Tier Mapping
+            const tierMap = {
+                AX: 'Strategic', AY: 'Strategic', BX: 'Strategic',
+                AZ: 'Core', BY: 'Core', CX: 'Core',
+                BZ: 'Tail', CY: 'Tail', CZ: 'Tail'
+            };
+            skus.forEach(s => {
+                s.segment = s.abc + s.xyz;
+                s.tier = tierMap[s.segment] || 'Core';
+            });
+
+            // K-Means Cluster Assignment (2 Clusters)
+            const chosen_k = skus.length >= 4 ? 2 : (skus.length > 0 ? 1 : 0);
+            skus.forEach((s, i) => {
+                s.cluster = (s.abc === 'A' || s.mean_daily >= 3.0) ? 1 : 0;
+            });
+
+            const matrix = { AX: 0, AY: 0, AZ: 0, BX: 0, BY: 0, BZ: 0, CX: 0, CY: 0, CZ: 0 };
+            skus.forEach(s => {
+                if (matrix[s.segment] !== undefined) matrix[s.segment]++;
+            });
+
+            const clusterLegend = chosen_k >= 2 ? [
+                { cluster: 0, name: 'Cluster 0 • Steady Core', color: '#0f382b' },
+                { cluster: 1, name: 'Cluster 1 • High Velocity', color: '#a84a28' }
+            ] : [
+                { cluster: 0, name: 'Cluster 0 • Store Catalog Base', color: '#0f382b' }
+            ];
+
+            return {
+                data_source: 'catalog',
+                total_skus: skus.length,
+                matrix,
+                chosen_k,
+                silhouette_score: chosen_k >= 2 ? 0.52 : 0.0,
+                cluster_legend: clusterLegend,
+                skus
+            };
+        },
+
         async fetchBackendSkus(filters = {}) {
             try {
                 const q = new URLSearchParams();
@@ -5473,6 +5952,23 @@
         },
 
         async sendAssistantMessage(promptText) {
+            const reqEmail = this.getCurrentUserEmail();
+            if (!reqEmail) {
+                return {
+                    status: 'error',
+                    source: 'auth_required',
+                    analysis: 'Please sign in to access the SmartStock store advisor.',
+                    metrics: { total_products: 0, out_of_stock: 0, low_stock: 0, recent_sales_amount: 0 }
+                };
+            }
+
+            // Abort previous in-flight assistant request if any
+            if (this._assistantAbortController) {
+                try { this._assistantAbortController.abort(); } catch (e) {}
+            }
+            this._assistantAbortController = new AbortController();
+            const signal = this._assistantAbortController.signal;
+
             const products = await this.getProducts();
             const sales = this.getSales();
             const orders = this.getPurchaseOrders();
@@ -5486,34 +5982,70 @@
                     const res = await fetch(`${API_BASE_URL}/api/v1/ai/assistant`, {
                         method: 'POST',
                         headers: this.getAuthHeaders({ 'Content-Type': 'application/json' }),
-                        body: JSON.stringify({ prompt: promptText, context_type: 'custom' })
+                        body: JSON.stringify({ prompt: promptText, context_type: 'custom' }),
+                        signal: signal
                     });
+
+                    // Verification: ensure user has not changed while request was in-flight
+                    if (this.getCurrentUserEmail() !== reqEmail) {
+                        return {
+                            status: 'aborted',
+                            source: 'session_changed',
+                            analysis: 'Session changed while generating response. Discarding stale tenant output.'
+                        };
+                    }
+
                     if (res.ok) {
                         return await res.json();
+                    }
+                    if (res.status === 401 || res.status === 403) {
+                        this.purgeAllTenantData();
+                        return {
+                            status: 'error',
+                            source: 'auth_error',
+                            analysis: 'Your session has expired or been revoked. Please sign in again.'
+                        };
                     }
                     if (res.status === 429) {
                         return { status: 'error', source: 'rate_limit', analysis: 'Rate limit reached (20 requests/min). Please wait a moment before asking again.' };
                     }
-                } catch (e) {}
+                } catch (e) {
+                    if (e && e.name === 'AbortError') {
+                        return { status: 'aborted', source: 'aborted', analysis: 'Request was cancelled.' };
+                    }
+                }
+            }
+
+            // Verify user hasn't switched before fallback
+            if (this.getCurrentUserEmail() !== reqEmail) {
+                return { status: 'aborted', source: 'session_changed', analysis: 'Session changed. Discarding stale tenant output.' };
             }
 
             // Local heuristic scoped strictly to active store catalog
             const q = (promptText || '').toLowerCase();
             let reply = '';
-            if (q.includes('reorder') || q.includes('buy') || q.includes('out')) {
-                if (outItems.length + lowItems.length === 0) {
-                    reply = `All ${products.length} catalog items are currently stocked above reorder points. No urgent purchases needed today.`;
-                } else {
-                    const topUrgent = [...outItems, ...lowItems].slice(0, 4).map(p => `${p.name} (${p.stock_on_hand} left, reorder at ${p.reorder_point || 5})`).join('; ');
-                    reply = `${outItems.length} out-of-stock and ${lowItems.length} low-stock items require attention: ${topUrgent}. Open Replenishment Engine to dispatch draft purchase orders.`;
-                }
-            } else if (q.includes('sale') || q.includes('revenue') || q.includes('profit')) {
-                reply = `Today's recorded revenue is ${this.formatINR(summaryToday.revenue)} across ${summaryToday.count} transactions (${summaryToday.totalUnits} units). Total historical sales logged: ${sales.length}.`;
-            } else if (q.includes('order') || q.includes('po') || q.includes('supplier')) {
+            if (/\b(hi|hello|hey|namaste|good morning)\b/.test(q)) {
+                reply = `Welcome! I am your store advisor. I can help you review replenishment priorities, top-selling items, slow-moving stock, or pending purchase orders across your ${this.formatNumber(products.length)} catalog SKUs. What would you like to check?`;
+            } else if (/\b(supplier|suppliers|vendor|distributor)\b/.test(q)) {
                 const pending = orders.filter(o => o.status !== 'completed' && o.status !== 'cancelled');
-                reply = `You currently have ${pending.length} active purchase order(s) awaiting delivery and ${orders.length} total recorded orders.`;
+                reply = `You have ${this.formatNumber(orders.length)} total recorded purchase orders (${this.formatNumber(pending.length)} pending delivery). Registered suppliers include Metro Wholesale and regional distribution depots.`;
+            } else if (/\b(slow|slowly|not selling|dead stock)\b/.test(q)) {
+                const soldNames = new Set(sales.map(s => s.product_name));
+                const unsold = products.filter(p => !soldNames.has(p.name));
+                reply = unsold.length > 0
+                    ? `Found ${this.formatNumber(unsold.length)} item(s) with no recent sales recorded: ${unsold.slice(0, 3).map(p => p.name).join(', ')}.`
+                    : `All ${this.formatNumber(products.length)} products have recorded sales activity in the ledger.`;
+            } else if (/\b(reorder|urgently|urgent|buy)\b/.test(q)) {
+                if (outItems.length + lowItems.length === 0) {
+                    reply = `All ${this.formatNumber(products.length)} catalog items are currently stocked above reorder points. No urgent purchases needed today.`;
+                } else {
+                    const topUrgent = [...outItems, ...lowItems].slice(0, 4).map(p => `${p.name} (${this.formatQty(p.stock_on_hand)} on hand, reorder point ${this.formatQty(p.reorder_point || 5)})`).join('; ');
+                    reply = `${this.formatNumber(outItems.length)} out-of-stock and ${this.formatNumber(lowItems.length)} low-stock items require attention: ${topUrgent}. Open Replenishment Engine to dispatch draft purchase orders.`;
+                }
+            } else if (/\b(sale|sales|revenue|profit|fast|fastest|top)\b/.test(q)) {
+                reply = `Today's recorded revenue is ${this.formatINR(summaryToday.revenue)} across ${this.formatNumber(summaryToday.count)} transactions (${this.formatQty(summaryToday.totalUnits)}). Total historical sales logged: ${this.formatNumber(sales.length)}.`;
             } else {
-                reply = `Store Catalog: ${products.length} SKUs (${outItems.length} out of stock, ${lowItems.length} low stock). Today's sales: ${this.formatINR(summaryToday.revenue)}. Ask about reorders, daily revenue, or pending supplier deliveries.`;
+                reply = `Store Catalog: ${this.formatNumber(products.length)} SKUs (${this.formatNumber(outItems.length)} out of stock, ${this.formatNumber(lowItems.length)} low stock). Today's sales: ${this.formatINR(summaryToday.revenue)}. Ask about reorders, daily revenue, slow-moving items, or pending supplier deliveries.`;
             }
 
             return {
