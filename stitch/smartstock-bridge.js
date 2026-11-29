@@ -7,7 +7,8 @@
 (function (window) {
     const SUPABASE_URL = (window.__SMARTSTOCK_CONFIG__ && window.__SMARTSTOCK_CONFIG__.SUPABASE_URL) || localStorage.getItem('smartstock_supabase_url') || 'https://txpvoqdecsjpmklelxdb.supabase.co';
     const SUPABASE_ANON_KEY = (window.__SMARTSTOCK_CONFIG__ && window.__SMARTSTOCK_CONFIG__.SUPABASE_ANON_KEY) || localStorage.getItem('smartstock_supabase_anon_key') || '';
-    const API_BASE_URL = (window.__SMARTSTOCK_CONFIG__ && window.__SMARTSTOCK_CONFIG__.API_BASE_URL) || 'http://localhost:8000';
+    const API_BASE_URL = (window.__SMARTSTOCK_CONFIG__ && window.__SMARTSTOCK_CONFIG__.API_BASE_URL) || 
+        (window.location && window.location.hostname ? `${window.location.protocol}//${window.location.hostname}:8000` : 'http://localhost:8000');
     const DEFAULT_SHOP_ID = 'b3bccd6d-875b-46e6-ade5-d9e8069b8b08';
 
     let _mutationQueue = Promise.resolve();
