@@ -19,6 +19,9 @@ import pandas as pd
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, status
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
+from sklearn.cluster import KMeans
+from sklearn.metrics import silhouette_score
+from sklearn.preprocessing import StandardScaler
 
 from app.auth import (
     create_session,
@@ -1542,6 +1545,233 @@ def get_sales_summary(
         "gross_profit": gross_profit,
         "gross_margin_pct": margin_pct,
         "cost_available": cost_available,
+    }
+
+
+@app.get("/api/v1/user/segments")
+def get_user_segments(
+    current_user: dict[str, Any] = Depends(get_current_user),
+    db: sqlite3.Connection = Depends(get_db),
+):
+    """Calculate and return live SKU segmentation (ABC-XYZ & K-Means) for the authenticated store catalog."""
+    clean_email = current_user["email"]
+    cursor = db.cursor()
+
+    # 1. Fetch user products
+    cursor.execute(
+        "SELECT * FROM app_products WHERE user_email = ? ORDER BY created_at DESC",
+        (clean_email,),
+    )
+    products = [dict(r) for r in cursor.fetchall()]
+    if not products:
+        return {
+            "data_source": "catalog",
+            "total_skus": 0,
+            "matrix": {k: 0 for k in ["AX", "AY", "AZ", "BX", "BY", "BZ", "CX", "CY", "CZ"]},
+            "chosen_k": 0,
+            "silhouette_score": 0.0,
+            "cluster_legend": [],
+            "skus": [],
+            "message": "No products in store catalog."
+        }
+
+    # 2. Fetch user sales
+    cursor.execute(
+        "SELECT * FROM app_sales WHERE user_email = ? ORDER BY timestamp ASC",
+        (clean_email,),
+    )
+    sales = [dict(r) for r in cursor.fetchall()]
+
+    # Group sales by product (separate ID and name maps to prevent false collisions)
+    sales_by_id: dict[str, list[dict[str, Any]]] = {}
+    sales_by_name: dict[str, list[dict[str, Any]]] = {}
+    for s in sales:
+        pid = str(s.get("product_id") or "").strip()
+        pname = str(s.get("product_name") or "").strip().lower()
+        if pid:
+            sales_by_id.setdefault(pid, []).append(s)
+        elif pname:
+            sales_by_name.setdefault(pname, []).append(s)
+
+    # Calculate features per product
+    sku_records = []
+    for p in products:
+        pid = str(p.get("id") or "").strip()
+        pname = str(p.get("name") or "").strip().lower()
+        prod_sales = sales_by_id.get(pid)
+        if prod_sales is None and pname:
+            prod_sales = sales_by_name.get(pname, [])
+        if prod_sales is None:
+            prod_sales = []
+
+        tot_rev = sum(float(s.get("sale_amount") or 0) for s in prod_sales)
+        tot_units = sum(int(s.get("units") or 0) for s in prod_sales)
+
+        if prod_sales:
+            daily_units: dict[str, int] = {}
+            for s in prod_sales:
+                dt_str = str(s.get("timestamp") or "")[:10]
+                daily_units[dt_str] = daily_units.get(dt_str, 0) + int(s.get("units") or 0)
+
+            # Account for zero-sales days over observation window
+            obs_days = max(14, len(daily_units))
+            all_day_counts = list(daily_units.values()) + [0] * max(0, obs_days - len(daily_units))
+            mean_daily = max(0.0, float(np.mean(all_day_counts)))
+            std_daily = float(np.std(all_day_counts, ddof=1)) if len(all_day_counts) > 1 else 0.0
+            cv = (std_daily / mean_daily) if mean_daily > 0 else 0.0
+            has_history = True
+        else:
+            tot_rev = 0.0
+            tot_units = 0
+            mean_daily = 0.0
+            cv = 0.50
+            has_history = False
+
+        ss_val = int(p["safety_stock"]) if p.get("safety_stock") is not None else 2
+        rop_val = int(p["reorder_point"]) if p.get("reorder_point") is not None else 5
+
+        sku_records.append({
+            "id": p.get("id"),
+            "sku": p.get("sku") or f"SKU-{str(p.get('id', ''))[:6]}",
+            "name": p.get("name") or "Unnamed Product",
+            "category": p.get("category_name") or "Groceries & Household",
+            "unit_price": float(p.get("unit_price") or 0),
+            "unit_cost": float(p.get("unit_cost") or 0),
+            "stock_on_hand": int(p.get("stock_on_hand") or 0),
+            "safety_stock": ss_val,
+            "reorder_point": rop_val,
+            "total_revenue": tot_rev,
+            "total_units": tot_units,
+            "mean_daily": round(mean_daily, 2),
+            "cv": round(cv, 2),
+            "has_history": has_history,
+        })
+
+    # ABC Classification (Cumulative sales revenue contribution using prior share)
+    total_rev_all = sum(r["total_revenue"] for r in sku_records)
+    if total_rev_all > 0:
+        sku_records.sort(key=lambda x: x["total_revenue"], reverse=True)
+        cum = 0.0
+        for r in sku_records:
+            prior_share = cum / total_rev_all
+            if prior_share < 0.80:
+                r["abc"] = "A"
+            elif prior_share < 0.95:
+                r["abc"] = "B"
+            else:
+                r["abc"] = "C"
+            cum += r["total_revenue"]
+    else:
+        # Stock value proxy when store has no sales yet
+        sku_records.sort(key=lambda x: (x["stock_on_hand"] * x["unit_price"]), reverse=True)
+        total_val_all = sum(x["stock_on_hand"] * x["unit_price"] for x in sku_records)
+        cum = 0.0
+        for r in sku_records:
+            if total_val_all > 0:
+                prior_share = cum / total_val_all
+                if prior_share < 0.80:
+                    r["abc"] = "A"
+                elif prior_share < 0.95:
+                    r["abc"] = "B"
+                else:
+                    r["abc"] = "C"
+                cum += (r["stock_on_hand"] * r["unit_price"])
+            else:
+                r["abc"] = "B"
+
+    # XYZ Classification (Demand volatility)
+    for r in sku_records:
+        if not r["has_history"]:
+            r["xyz"] = "Y"
+        elif r["cv"] <= 0.50:
+            r["xyz"] = "X"
+        elif r["cv"] <= 1.0:
+            r["xyz"] = "Y"
+        else:
+            r["xyz"] = "Z"
+
+    # Policy Tier Mapping
+    tier_map = {
+        "AX": "Strategic", "AY": "Strategic", "BX": "Strategic",
+        "AZ": "Core", "BY": "Core", "CX": "Core",
+        "BZ": "Tail", "CY": "Tail", "CZ": "Tail"
+    }
+    for r in sku_records:
+        seg = r["abc"] + r["xyz"]
+        r["segment"] = seg
+        r["tier"] = tier_map.get(seg, "Core")
+
+    # K-Means Clustering on live features with degenerate safeguards
+    n_items = len(sku_records)
+    chosen_k = 0
+    sil_score = 0.0
+
+    if n_items >= 4:
+        try:
+            feats = np.array([[np.log1p(max(0.0, float(r["mean_daily"]))), max(0.0, float(r["cv"]))] for r in sku_records])
+            unique_feats = np.unique(feats, axis=0)
+            if len(unique_feats) >= 2:
+                scaler = StandardScaler()
+                scaled_feats = scaler.fit_transform(feats)
+                km = KMeans(n_clusters=2, n_init=10, random_state=42)
+                labels = km.fit_predict(scaled_feats)
+                if len(set(labels)) >= 2:
+                    # Enforce label ordering: Cluster 0 = lower velocity (Steady Core), Cluster 1 = higher velocity (High Velocity)
+                    m0 = np.mean([r["mean_daily"] for i, r in enumerate(sku_records) if labels[i] == 0])
+                    m1 = np.mean([r["mean_daily"] for i, r in enumerate(sku_records) if labels[i] == 1])
+                    if m0 > m1:
+                        labels = 1 - labels
+                    for i, r in enumerate(sku_records):
+                        r["cluster"] = int(labels[i])
+                    chosen_k = 2
+                    sil_score = round(float(silhouette_score(scaled_feats, labels)), 4)
+                else:
+                    chosen_k = 1
+                    for r in sku_records:
+                        r["cluster"] = 0
+                    sil_score = 0.0
+            else:
+                chosen_k = 1
+                for r in sku_records:
+                    r["cluster"] = 0
+                sil_score = 0.0
+        except Exception as e:
+            logger.warning("KMeans failed on live user segments: %s", e)
+            chosen_k = 1
+            for r in sku_records:
+                r["cluster"] = 0
+            sil_score = 0.0
+    elif n_items > 0:
+        chosen_k = 1
+        for r in sku_records:
+            r["cluster"] = 0
+        sil_score = 0.0
+    else:
+        chosen_k = 0
+        sil_score = 0.0
+
+    # 3x3 Matrix Cell Counts
+    matrix_counts = {k: 0 for k in ["AX", "AY", "AZ", "BX", "BY", "BZ", "CX", "CY", "CZ"]}
+    for r in sku_records:
+        seg = r["segment"]
+        if seg in matrix_counts:
+            matrix_counts[seg] += 1
+
+    cluster_legend = [
+        {"cluster": 0, "name": "Cluster 0 • Steady Core", "color": "#0f382b"},
+        {"cluster": 1, "name": "Cluster 1 • High Velocity", "color": "#a84a28"},
+    ] if chosen_k >= 2 else [
+        {"cluster": 0, "name": "Cluster 0 • Store Catalog Base", "color": "#0f382b"}
+    ]
+
+    return {
+        "data_source": "catalog",
+        "total_skus": len(sku_records),
+        "matrix": matrix_counts,
+        "chosen_k": chosen_k,
+        "silhouette_score": sil_score,
+        "cluster_legend": cluster_legend,
+        "skus": sku_records,
     }
 
 

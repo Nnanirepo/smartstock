@@ -158,25 +158,19 @@
 
     window.SmartStockPageRender = function(products) {
       const list = Array.isArray(products) ? products : [];
-      const purchaseOrders = SmartStock.getPurchaseOrders ? SmartStock.getPurchaseOrders() : [];
-      const activeOrders = purchaseOrders.filter(function(po) { return po.status === 'ordered' || po.status === 'in_transit'; });
-      const orderedIds = new Set();
-      activeOrders.forEach(function(po) {
-        if (Array.isArray(po.items)) {
-          po.items.forEach(function(it) {
-            if (it.product_id) orderedIds.add(String(it.product_id));
-            if (it.name) orderedIds.add(String(it.name).toLowerCase().trim());
-          });
-        }
-      });
-
       let r1 = 0, r2 = 0, r3 = 0;
       list.forEach(function(p) {
-        const stock = Number(p.stock_on_hand) || 0;
-        const rop = Number(p.reorder_point ?? 10);
-        const covered = orderedIds.has(String(p.id)) || orderedIds.has((p.name || '').toLowerCase().trim());
-        if (covered || stock > rop) r3++;
-        else if (stock <= 0) r1++;
+        const stock = Math.max(0, Number.isFinite(Number(p.stock_on_hand)) ? Number(p.stock_on_hand) : 0);
+        const incoming = (window.SmartStock && typeof SmartStock.getEligibleIncomingStock === 'function')
+          ? SmartStock.getEligibleIncomingStock(p.id, p.name)
+          : 0;
+        const available = stock + incoming;
+        const needsRestock = (window.SmartStock && typeof SmartStock.isItemNeedingReplenishment === 'function')
+          ? SmartStock.isItemNeedingReplenishment(p)
+          : (available <= (Number.isFinite(Number(p.reorder_point)) ? Number(p.reorder_point) : 5));
+
+        if (!needsRestock) r3++;
+        else if (available <= 0) r1++;
         else r2++;
       });
 

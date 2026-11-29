@@ -1,46 +1,62 @@
-# Plan: Critical Cross-Account AI Data Isolation Audit & Repair
+# Plan: Demand Forecasting Net Replenishment Fix & Live SKU Segmentation Restoration
 
 ## 1. Goal
-Identify and completely eliminate cross-account data contamination in the SmartStock AI Assistant across authentication, frontend session lifecycles, backend proxies, multi-model Gemini routing, and local heuristic fallbacks.
+Fix the two real-world issues:
+1. Demand Forecasting order quantity recommendation ignoring on-hand stock and incoming POs.
+2. SKU Segmentation displaying synthetic benchmark dataset (`Store #5 · Item #9`) in Business Mode instead of the authenticated merchant's live catalog.
+Ensure end-to-end data consistency across all screens while preserving tenant isolation, Gemini routing, and all Phase 1-3 deliverables.
 
 ## 2. Work Breakdown Waves
 
-- [x] **Wave 1: Exact Reproduction & Pipeline Tracing**
-  - Seed disposable test accounts:
-    - Account A: `tenant_alpha@smartstock.in` with `TEST_PRODUCT_ALPHA` (units: 50, price: 100, sales: 15 units = ₹1,500).
-    - Account B: `tenant_beta@smartstock.in` with `TEST_PRODUCT_BETA` (units: 30, price: 50, sales: 16 units = ₹800).
-  - Execute reproduction script and browser flow (Account A -> query -> logout -> Account B -> query).
-  - Trace request/response flow through frontend bridge, token management, backend `get_current_user`, and context construction.
-  - Identify exact source(s) of cross-account data leakage.
+- [ ] **Wave 1: Demand Forecasting Net Replenishment Engine**
+  - Trace `04_forecasts.html`, `smartstock-bridge.js`, and backend `/skus/{store}/{item}` / replenishment calculations.
+  - Fix arithmetic:
+    - `available_supply = current_sellable_stock + eligible_confirmed_incoming_stock`
+    - `projected_ending_stock = available_supply - forecast_horizon_demand`
+    - `net_recommended_order_qty = max(0, forecast_horizon_demand + safety_stock_target - available_supply)`
+  - Integrate PO incoming quantity filtering:
+    - Count only `approved`, `submitted`, `ordered` POs.
+    - Exclude `draft`, `cancelled`, `closed`.
+    - Handle partially received orders (`ordered_units - received_units`).
+    - Disallow double-counting on received items.
 
-- [x] **Wave 2: Full-Stack Tenant Isolation Hardening**
-  - Backend isolation:
-    - Enforce strict tenant derivation from session token.
-    - Audit all SQL queries in `ai_assistant_endpoint` and `build_grounded_store_context`.
-    - Ensure demo account defaults never pollute authenticated sessions.
-    - Fix any shared in-memory caches or state.
-  - Frontend session lifecycle hardening:
-    - In `smartstock-bridge.js`: Invalidate backend session on logout (`POST /api/v1/auth/logout`).
-    - Purge all local user storage (`smartstock_token`, `smartstock_user`, cached products, sales, carts).
-    - In `10_assistant.html`: Reset and isolate chat `thread` per tenant session.
-    - Abort in-flight requests on logout using `AbortController`.
+- [ ] **Wave 2: Forecasting Order Calculator UI Polish**
+  - In `04_forecasts.html`:
+    - Display all 7 distinct metrics clearly: On-hand, Forecast demand, Incoming POs, Projected ending stock, Safety stock target, Net recommended order qty, Estimated cost.
+    - When stock covers demand: show "Stock sufficient — no order recommended", set recommended qty to 0, cost to ₹0, and display clear explanation badge.
+    - Prevent negative order quantities or invalid costs.
 
-- [x] **Wave 3: Multi-Model & Fallback Tenant Isolation Verification**
-  - Verify Account A and Account B data across:
-    - `gemini-3.5-flash-lite`
-    - `gemini-3.1-flash-lite` (quota failover)
-    - `local_heuristic` (offline fallback)
-  - Verify prompt payload and system instructions never carry stale tenant data.
+- [ ] **Wave 3: SKU Segmentation Live Store Catalog Engine**
+  - In `09_segmentation.html`:
+    - Implement Data Source Selector: `My Store Catalog` (default in Business view) vs `Benchmark Dataset` (default in Academic view).
+    - In My Store Catalog mode:
+      - Fetch live store products and sales transactions.
+      - Calculate ABC classification based on sales revenue contribution.
+      - Calculate XYZ classification based on daily sales volatility (CV = std / mean).
+      - Compute K-Means clustering dynamically on live store features or clean fallback classification.
+      - Render real product names (Floor Cleaner 1L, etc.) and categories.
+      - Reconcile 3x3 matrix counts with table row count.
+    - In Benchmark Dataset mode:
+      - Preserve benchmark `/skus` dataset and academic evaluation graphs.
 
-- [x] **Wave 4: Comprehensive Security Test Suite (All 16 Scenarios)**
-  - Implement pytest security test suite in `tests/test_tenant_isolation_ai.py` covering all 16 specified requirements.
-  - Implement Playwright E2E test in `tests/e2e/tenant_isolation_browser.spec.cjs` verifying actual browser account switching.
+- [ ] **Wave 4: Cross-Screen Consistency & Synchronization**
+  - Verify consistent stock on-hand, incoming quantities, and replenishment advice across:
+    - `02_overview.html`
+    - `03_inventory.html`
+    - `04_forecasts.html`
+    - `05_replenishment.html`
+    - `05_purchase_orders.html`
+    - `07_sales.html`
+    - `09_segmentation.html`
+    - `10_assistant.html`
+  - Centralize inventory calculations in `smartstock-bridge.js`.
 
-- [x] **Wave 5: Independent Code Review via CodeRabbit Subagent**
-  - Invoke `code-reviewer` subagent to audit code changes for unscoped queries, session leakages, or security vulnerabilities.
-  - Address all feedback.
+- [ ] **Wave 5: Verification & Automated Tests**
+  - Python tests for net replenishment formula and live store segmentation.
+  - End-to-end browser verification via Playwright for both scenarios.
 
-- [x] **Wave 6: Audit Documentation & Verification Sign-Off**
-  - Author `SMARTSTOCK_AI_TENANT_ISOLATION_AUDIT.md`.
-  - Verify full test regression suite passes (100%).
-  - Ensure clean Git commit on `feature/ai-tenant-isolation-fix`.
+- [ ] **Wave 6: CodeRabbit Quality & Security Review**
+  - Invoke `code-reviewer` subagent and resolve any findings.
+
+- [ ] **Wave 7: Documentation & Final Delivery**
+  - Produce comprehensive `SMARTSTOCK_FORECASTING_AND_SEGMENTATION_FIX_REPORT.md`.

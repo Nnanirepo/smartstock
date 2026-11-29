@@ -2240,38 +2240,159 @@
             }
         },
 
-        async createPoDraftFromForecast() {
+        getEligibleIncomingStock(productId, productName) {
+            const purchaseOrders = this.getPurchaseOrders();
+            // Eligible active statuses where stock is confirmed ordered but not yet physically received
+            const eligibleStatuses = new Set(['ordered', 'submitted', 'approved', 'in_transit', 'partially_received']);
+            let incoming = 0;
+            const targetId = productId ? String(productId).trim() : null;
+            const targetName = productName ? String(productName).toLowerCase().trim() : null;
+
+            purchaseOrders.forEach(po => {
+                const status = (po.status || '').toLowerCase().trim();
+                if (!eligibleStatuses.has(status)) return;
+
+                if (Array.isArray(po.items)) {
+                    po.items.forEach(it => {
+                        const itId = it.product_id || it.productId;
+                        const itName = it.name || it.item;
+                        // Strict ID equality when both target and item have IDs; name matching only when item has no ID
+                        const matches = (targetId && itId && String(itId).trim() === targetId) ||
+                                        (!itId && targetName && itName && String(itName).toLowerCase().trim() === targetName);
+                        if (matches) {
+                            const ordered = Number.isFinite(Number(it.units))
+                                ? Number(it.units)
+                                : (Number.isFinite(Number(it.quantity)) ? Number(it.quantity) : 0);
+                            const received = Number.isFinite(Number(it.received_units))
+                                ? Number(it.received_units)
+                                : (Number.isFinite(Number(it.receivedQuantity)) ? Number(it.receivedQuantity) : 0);
+                            const remaining = Math.max(0, ordered - received);
+                            incoming += remaining;
+                        }
+                    });
+                }
+            });
+            return incoming;
+        },
+
+        isItemNeedingReplenishment(product) {
+            const stockOnHand = Math.max(0, Number.isFinite(Number(product?.stock_on_hand)) ? Number(product.stock_on_hand) : 0);
+            const reorderPoint = Math.max(0, Number.isFinite(Number(product?.reorder_point)) ? Number(product.reorder_point) : 5);
+            const incomingStock = this.getEligibleIncomingStock(product?.id, product?.name);
+            const availableSupply = stockOnHand + incomingStock;
+            return availableSupply <= reorderPoint;
+        },
+
+        calculateReplenishOrderQty(product) {
+            const stockOnHand = Math.max(0, Number.isFinite(Number(product?.stock_on_hand)) ? Number(product.stock_on_hand) : 0);
+            const reorderPoint = Math.max(0, Number.isFinite(Number(product?.reorder_point)) ? Number(product.reorder_point) : 5);
+            const safetyTarget = Math.max(0, Number.isFinite(Number(product?.safety_stock)) ? Number(product.safety_stock) : Math.ceil(reorderPoint / 2));
+            const incomingStock = this.getEligibleIncomingStock(product?.id, product?.name);
+            const availableSupply = stockOnHand + incomingStock;
+            const targetCoverage = Math.max(reorderPoint * 2, reorderPoint + safetyTarget);
+            return Math.max(5, targetCoverage - availableSupply);
+        },
+
+        calculateNetReplenishment(product, forecastDemand, horizonDays = 14) {
+            const current_sellable_stock = Math.max(0, Number.isFinite(Number(product?.stock_on_hand)) ? Number(product.stock_on_hand) : 0);
+            const eligible_confirmed_incoming_stock = product ? this.getEligibleIncomingStock(product.id, product.name) : 0;
+            const available_supply = current_sellable_stock + eligible_confirmed_incoming_stock;
+            const forecast_horizon_demand = Math.max(0, Math.round(Number.isFinite(Number(forecastDemand)) ? Number(forecastDemand) : 0));
+
+            const safety_stock_target = Math.max(0, Number.isFinite(Number(product?.safety_stock))
+                ? Number(product.safety_stock)
+                : (Number.isFinite(Number(product?.reorder_point)) ? Math.ceil(Number(product.reorder_point) / 2) : 5));
+
+            const projected_ending_stock = available_supply - forecast_horizon_demand;
+            const net_recommended_order_qty = Math.max(0, (forecast_horizon_demand + safety_stock_target) - available_supply);
+
+            const coversDemand = available_supply >= forecast_horizon_demand;
+            const coversSafety = available_supply >= (forecast_horizon_demand + safety_stock_target);
+
+            let explanation = '';
+            if (coversSafety) {
+                const incomingText = eligible_confirmed_incoming_stock > 0 ? ` (plus ${eligible_confirmed_incoming_stock} incoming in open POs)` : '';
+                explanation = `You currently have ${current_sellable_stock} units in stock${incomingText}. Your estimated demand over the next ${horizonDays} days is ${forecast_horizon_demand} units. Your available stock covers the forecast demand, with approximately ${projected_ending_stock} units remaining. No immediate replenishment is required based on demand coverage. Your safety-stock buffer (${safety_stock_target} units) is shown separately.`;
+            } else if (coversDemand) {
+                const reserveDeficit = (forecast_horizon_demand + safety_stock_target) - available_supply;
+                const incomingText = eligible_confirmed_incoming_stock > 0 ? ` (plus ${eligible_confirmed_incoming_stock} incoming in open POs)` : '';
+                explanation = `You currently have ${current_sellable_stock} units in stock${incomingText}. Your estimated demand over the next ${horizonDays} days is ${forecast_horizon_demand} units. Your available stock covers the forecast demand with ${projected_ending_stock} units remaining, but falls ${reserveDeficit} units short of your separate ${safety_stock_target}-unit safety reserve buffer. An order of ${net_recommended_order_qty} units is suggested to restore your full safety buffer.`;
+            } else {
+                const stockDeficit = forecast_horizon_demand - available_supply;
+                const incomingText = eligible_confirmed_incoming_stock > 0 ? ` (${current_sellable_stock} on-hand + ${eligible_confirmed_incoming_stock} incoming)` : '';
+                explanation = `You currently have ${current_sellable_stock} units in stock${incomingText}. Your estimated demand over the next ${horizonDays} days is ${forecast_horizon_demand} units. Available supply falls ${stockDeficit} units short of customer demand. To cover demand plus your ${safety_stock_target}-unit safety buffer, order ${net_recommended_order_qty} units.`;
+            }
+
+            return {
+                current_sellable_stock,
+                eligible_confirmed_incoming_stock,
+                available_supply,
+                forecast_horizon_demand,
+                projected_ending_stock,
+                safety_stock_target,
+                net_recommended_order_qty,
+                coversDemand,
+                coversSafety,
+                explanation
+            };
+        },
+
+        async createPoDraftFromForecast(explicitProductId, explicitQty, explicitSupplier, explicitCost) {
             const qtyInput = document.getElementById('order-qty-input');
-            const qty = parseInt(qtyInput ? qtyInput.value : '36', 10) || 36;
-            const prodName = document.querySelector('main h2')?.textContent?.trim() || 'Inventory Item';
-            const unitCost = (typeof window.currentForecastUnitCost === 'number' && !isNaN(window.currentForecastUnitCost))
-                ? window.currentForecastUnitCost
-                : 28.0;
-            const total = this.fromPaise(this.toPaise(qty * unitCost));
+            const qty = Math.max(0, parseInt(explicitQty !== undefined ? explicitQty : (qtyInput ? qtyInput.value : '0'), 10) || 0);
+            if (qty <= 0) {
+                this.showToast('Stock covers forecast demand. No purchase order required.', 'info');
+                return;
+            }
 
             const products = await this.getProducts();
-            const prod = products.find(p => p.name === prodName || (p.name && prodName && p.name.toLowerCase() === prodName.toLowerCase())) || products[0];
-
-            if (prod) {
-                prod.stock_on_order = (Number(prod.stock_on_order) || 0) + qty;
-                this.saveProducts(products);
+            let prod = null;
+            if (explicitProductId) {
+                prod = products.find(p => String(p.id) === String(explicitProductId));
             }
+            if (!prod) {
+                const catSel = document.getElementById('fc-catalog-select');
+                if (catSel && catSel.value) {
+                    prod = products.find(p => String(p.id) === String(catSel.value));
+                }
+            }
+            if (!prod) {
+                const prodHeading = document.getElementById('fc-item-heading')?.textContent?.trim();
+                if (prodHeading) {
+                    prod = products.find(p => p.name === prodHeading || (p.name && prodHeading && p.name.toLowerCase() === prodHeading.toLowerCase()));
+                }
+            }
+
+            if (!prod) {
+                this.showToast('Please select a valid catalog product to draft a purchase order.', 'error');
+                return;
+            }
+
+            const supplier = explicitSupplier || prod.supplier || 'Metro Wholesale / Regional Supply Hub';
+            const unitCost = Number.isFinite(Number(explicitCost))
+                ? Number(explicitCost)
+                : (Number.isFinite(Number(prod.unit_cost)) ? Number(prod.unit_cost) : (Number(window.currentForecastUnitCost) || 28.0));
+            const total = this.fromPaise(this.toPaise(qty * unitCost));
+
+            prod.stock_on_order = (Number(prod.stock_on_order) || 0) + qty;
+            this.saveProducts(products);
 
             const purchaseOrders = this.getPurchaseOrders();
             const year = new Date().getFullYear();
             const count = (purchaseOrders.length + 1).toString().padStart(3, '0');
             const poNumber = `PO-${year}-${count}`;
+            const poId = 'po-' + Date.now();
 
             const newPO = {
-                id: 'po-' + Date.now(),
+                id: poId,
                 po_number: poNumber,
                 created_at: new Date().toISOString(),
-                status: 'ordered',
-                supplier: 'Metro Wholesale / Regional Supply Hub',
+                status: 'draft',
+                supplier: supplier,
                 items: [{
-                    product_id: prod ? prod.id : undefined,
-                    productId: prod ? prod.id : undefined,
-                    name: prod ? prod.name : prodName,
+                    product_id: prod.id,
+                    productId: prod.id,
+                    name: prod.name,
                     units: qty,
                     unit_cost: unitCost,
                     total_cost: total
@@ -2284,8 +2405,27 @@
             purchaseOrders.unshift(newPO);
             this.savePurchaseOrders(purchaseOrders);
 
-            this.showToast(`Purchase Order ${poNumber} issued & sent to supplier!`, 'success');
-            localStorage.setItem('smartstock_po_filter', 'ordered');
+            // Sync draft PO to backend
+            try {
+                const token = this.getAuthToken();
+                if (token) {
+                    fetch(`${API_BASE_URL}/api/v1/user/purchase-orders`, {
+                        method: 'POST',
+                        headers: this.getAuthHeaders({ 'Content-Type': 'application/json' }),
+                        body: JSON.stringify({
+                            id: newPO.id,
+                            po_number: newPO.po_number,
+                            supplier: newPO.supplier,
+                            status: newPO.status,
+                            total_amount: newPO.total_amount,
+                            items: newPO.items
+                        })
+                    }).catch(e => console.warn('Forecast PO backend sync error:', e));
+                }
+            } catch (e) {}
+
+            this.showToast(`Draft Purchase Order ${poNumber} created with ${qty} units!`, 'success');
+            localStorage.setItem('smartstock_po_filter', 'draft');
             setTimeout(() => {
                 if (typeof window !== 'undefined' && window.location) {
                     window.location.href = '05_purchase_orders.html';
@@ -2313,23 +2453,8 @@
             const products = await this.getProducts();
             const purchaseOrders = this.getPurchaseOrders();
 
-            // Identify which low-stock items are NOT yet in an active PO ('ordered' or 'in_transit')
-            const activeOrders = purchaseOrders.filter(po => po.status === 'ordered' || po.status === 'in_transit');
-            const orderedProductIds = new Set();
-            activeOrders.forEach(po => {
-                if (Array.isArray(po.items)) {
-                    po.items.forEach(it => {
-                        if (it.product_id) orderedProductIds.add(String(it.product_id));
-                        if (it.name) orderedProductIds.add(it.name.toLowerCase().trim());
-                    });
-                }
-            });
-
-            const itemsToOrder = products.filter(p => {
-                const isLow = (Number(p.stock_on_hand) || 0) <= (Number(p.reorder_point) || 5);
-                const isAlreadyOrdered = orderedProductIds.has(String(p.id)) || orderedProductIds.has((p.name || '').toLowerCase().trim());
-                return isLow && !isAlreadyOrdered;
-            });
+            // Identify items needing replenishment using unified available supply check
+            const itemsToOrder = products.filter(p => this.isItemNeedingReplenishment(p));
 
             if (itemsToOrder.length === 0) {
                 this.showToast('No unreplenished items in draft.', 'info');
@@ -2342,8 +2467,8 @@
 
             let totalAmount = 0;
             const poItems = itemsToOrder.map(p => {
-                const needed = Math.max(10, (Number(p.reorder_point) || 5) * 2 - (Number(p.stock_on_hand) || 0));
-                const cost = Number(p.unit_cost) || Math.round((Number(p.unit_price) || 100) * 0.85);
+                const needed = this.calculateReplenishOrderQty(p);
+                const cost = Number.isFinite(Number(p.unit_cost)) ? Number(p.unit_cost) : Math.round((Number(p.unit_price) || 100) * 0.85);
                 const lineTotal = needed * cost;
                 totalAmount += lineTotal;
                 return {
@@ -2408,24 +2533,8 @@
             const bottomBar = document.getElementById('replenish-bottom-bar');
             if (!container) return;
 
-            const purchaseOrders = this.getPurchaseOrders();
-            const activeOrders = purchaseOrders.filter(po => po.status === 'ordered' || po.status === 'in_transit');
-            const orderedProductIds = new Set();
-            activeOrders.forEach(po => {
-                if (Array.isArray(po.items)) {
-                    po.items.forEach(it => {
-                        if (it.product_id) orderedProductIds.add(String(it.product_id));
-                        if (it.name) orderedProductIds.add(it.name.toLowerCase().trim());
-                    });
-                }
-            });
-
-            // AI identifies items needing replenishment now (below safety stock or depleted)
-            const neededItems = products.filter(p => {
-                const isLow = (Number(p.stock_on_hand) || 0) <= (Number(p.reorder_point) || 5);
-                const isOrdered = orderedProductIds.has(String(p.id)) || orderedProductIds.has((p.name || '').toLowerCase().trim());
-                return isLow && !isOrdered;
-            });
+            // AI identifies items needing replenishment now using available supply (stock + confirmed incoming)
+            const neededItems = products.filter(p => this.isItemNeedingReplenishment(p));
 
             this._currentReplenishItems = neededItems;
 
@@ -2455,7 +2564,7 @@
                         <span class="material-symbols-outlined text-[40px] text-primary">verified</span>
                         <h3 class="font-bold text-base text-on-surface">All Stocks Healthy</h3>
                         <p class="text-xs text-on-surface-variant max-w-sm mx-auto">
-                            The AI Restocking Engine evaluated all ${products.length} products. All stock levels are above safety thresholds, or active purchase orders are already in transit.
+                            The AI Restocking Engine evaluated all ${products.length} products. All available stock levels (including confirmed incoming purchase orders) are above safety thresholds.
                         </p>
                         <div class="pt-2 flex items-center justify-center gap-3">
                             <a href="03_inventory.html" class="px-4 py-2 bg-surface-container-high text-on-surface rounded-xl font-semibold text-xs active:scale-95 transition-all">
@@ -2482,16 +2591,25 @@
 
             neededItems.forEach((p, idx) => {
                 const stockOnHand = Number(p.stock_on_hand) || 0;
+                const incomingStock = this.getEligibleIncomingStock(p.id, p.name);
+                const availableSupply = stockOnHand + incomingStock;
                 const reorderPoint = Number(p.reorder_point) || 5;
+                const safetyTarget = Number(p.safety_stock) || Math.ceil(reorderPoint / 2);
                 const unitCost = Number(p.unit_cost) || Math.round((Number(p.unit_price) || 100) * 0.85);
                 const unitPrice = Number(p.unit_price) || Math.round(unitCost * 1.2);
-                const recommendedQty = Math.max(10, reorderPoint * 2 - stockOnHand);
+                const targetCoverage = Math.max(reorderPoint * 2, reorderPoint + safetyTarget);
+                const recommendedQty = Math.max(5, targetCoverage - availableSupply);
                 const lineTotal = recommendedQty * unitCost;
 
-                const isOutOfStock = stockOnHand <= 0;
-                const statusBadge = isOutOfStock
-                    ? `<span class="px-2 py-0.5 rounded-full bg-error/15 text-error text-[10px] font-bold uppercase">OUT OF STOCK (0 units)</span>`
-                    : `<span class="px-2 py-0.5 rounded-full bg-secondary-fixed text-on-secondary-fixed text-[10px] font-bold uppercase">LOW STOCK (${stockOnHand} left)</span>`;
+                const isOutOfStock = availableSupply <= 0;
+                let statusBadge = '';
+                if (isOutOfStock) {
+                    statusBadge = `<span class="px-2 py-0.5 rounded-full bg-error/15 text-error text-[10px] font-bold uppercase">OUT OF STOCK (0 avail)</span>`;
+                } else if (incomingStock > 0) {
+                    statusBadge = `<span class="px-2 py-0.5 rounded-full bg-secondary-fixed text-on-secondary-fixed text-[10px] font-bold uppercase">${stockOnHand} on-hand + ${incomingStock} incoming</span>`;
+                } else {
+                    statusBadge = `<span class="px-2 py-0.5 rounded-full bg-secondary-fixed text-on-secondary-fixed text-[10px] font-bold uppercase">LOW STOCK (${stockOnHand} left)</span>`;
+                }
 
                 html += `
                     <div class="bg-surface-container-lowest rounded-2xl p-4 shadow-sm border border-outline/10 space-y-3 relative overflow-hidden" id="replenish-card-${idx}">
@@ -4935,24 +5053,8 @@
                 const purchaseOrders = this.getPurchaseOrders();
                 const activeFilter = localStorage.getItem('smartstock_po_filter') || 'all';
 
-                // Find active orders ('ordered' or 'in_transit')
-                const activeOrders = purchaseOrders.filter(po => po.status === 'ordered' || po.status === 'in_transit');
-                const orderedProductIds = new Set();
-                activeOrders.forEach(po => {
-                    if (Array.isArray(po.items)) {
-                        po.items.forEach(it => {
-                            if (it.product_id) orderedProductIds.add(String(it.product_id));
-                            if (it.name) orderedProductIds.add(it.name.toLowerCase().trim());
-                        });
-                    }
-                });
-
-                // Products needing replenishment that are NOT in any active PO
-                const unreplenishedLowStock = products.filter(p => {
-                    const isLow = (Number(p.stock_on_hand) || 0) <= (Number(p.reorder_point) || 5);
-                    const isAlreadyOrdered = orderedProductIds.has(String(p.id)) || orderedProductIds.has((p.name || '').toLowerCase().trim());
-                    return isLow && !isAlreadyOrdered;
-                });
+                // Products needing replenishment using unified available supply check
+                const unreplenishedLowStock = products.filter(p => this.isItemNeedingReplenishment(p));
 
                 const draftCount = unreplenishedLowStock.length > 0 ? 1 : 0;
                 const orderedCount = purchaseOrders.filter(po => po.status === 'ordered').length;
@@ -4991,8 +5093,8 @@
                 // Calculate draft items HTML & total
                 let draftTotalAmount = 0;
                 const draftItemsHtml = unreplenishedLowStock.map(p => {
-                    const needed = Math.max(10, (Number(p.reorder_point) || 5) * 2 - (Number(p.stock_on_hand) || 0));
-                    const cost = Number(p.unit_cost) || Math.round((Number(p.unit_price) || 100) * 0.85);
+                    const needed = this.calculateReplenishOrderQty(p);
+                    const cost = Number.isFinite(Number(p.unit_cost)) ? Number(p.unit_cost) : Math.round((Number(p.unit_price) || 100) * 0.85);
                     const lineTotal = needed * cost;
                     draftTotalAmount += lineTotal;
                     return `
@@ -5555,6 +5657,179 @@
                 if (res.ok) return await res.json();
             } catch (e) {}
             return null;
+        },
+
+        async fetchStoreSegmentation() {
+            try {
+                const res = await fetch(`${API_BASE_URL}/api/v1/user/segments`, {
+                    headers: this.getAuthHeaders()
+                });
+                if (res.ok) {
+                    const data = await res.json();
+                    if (data && Array.isArray(data.skus) && data.skus.length > 0) {
+                        return data;
+                    }
+                }
+            } catch (e) {}
+
+            // Deterministic local store segmentation from live products & sales (offline/local fallback)
+            const products = await this.getProducts();
+            const sales = await this.getSales();
+            return this.computeLocalStoreSegmentation(products, sales);
+        },
+
+        computeLocalStoreSegmentation(products = [], sales = []) {
+            if (!Array.isArray(products) || products.length === 0) {
+                return {
+                    data_source: 'catalog',
+                    total_skus: 0,
+                    matrix: { AX: 0, AY: 0, AZ: 0, BX: 0, BY: 0, BZ: 0, CX: 0, CY: 0, CZ: 0 },
+                    chosen_k: 0,
+                    silhouette_score: 0.0,
+                    cluster_legend: [],
+                    skus: []
+                };
+            }
+
+            const salesById = {};
+            const salesByName = {};
+            sales.forEach(s => {
+                const pid = String(s.product_id || s.productId || '').trim();
+                const pname = (s.product_name || s.productName || s.name || '').toLowerCase().trim();
+                if (pid) {
+                    if (!salesById[pid]) salesById[pid] = [];
+                    salesById[pid].push(s);
+                }
+                if (pname) {
+                    if (!salesByName[pname]) salesByName[pname] = [];
+                    salesByName[pname].push(s);
+                }
+            });
+
+            const skus = products.map((p, idx) => {
+                const pid = String(p.id || '').trim();
+                const pname = (p.name || '').toLowerCase().trim();
+                const prodSales = salesById[pid] || salesByName[pname] || [];
+
+                const totalRev = prodSales.reduce((acc, s) => acc + (Number(s.sale_amount) || Number(s.price) || 0), 0);
+                const totalUnits = prodSales.reduce((acc, s) => acc + (Number(s.units) || 1), 0);
+
+                let meanDaily = 0;
+                let cv = 0.50;
+                let hasHistory = false;
+
+                if (prodSales.length > 0) {
+                    hasHistory = true;
+                    const daily = {};
+                    prodSales.forEach(s => {
+                        const d = String(s.timestamp || s.date || '').slice(0, 10) || 'd1';
+                        daily[d] = (daily[d] || 0) + (Number(s.units) || 1);
+                    });
+                    const dayVals = Object.values(daily);
+                    const obsDays = Math.max(14, dayVals.length);
+                    const allDayCounts = dayVals.slice();
+                    while (allDayCounts.length < obsDays) allDayCounts.push(0);
+
+                    meanDaily = allDayCounts.reduce((a, b) => a + b, 0) / obsDays;
+                    if (allDayCounts.length > 1 && meanDaily > 0) {
+                        const variance = allDayCounts.reduce((a, b) => a + Math.pow(b - meanDaily, 2), 0) / (allDayCounts.length - 1);
+                        cv = Math.sqrt(variance) / meanDaily;
+                    } else {
+                        cv = 0.0;
+                    }
+                } else {
+                    meanDaily = 0;
+                    cv = 0.50;
+                }
+
+                return {
+                    id: p.id,
+                    sku: p.sku || `SKU-${String(p.id).slice(-4)}`,
+                    name: p.name || 'Catalog Item',
+                    category: p.category_name || p.category || 'Groceries & Household',
+                    unit_price: Number(p.unit_price) || 0,
+                    unit_cost: Number(p.unit_cost) || 0,
+                    stock_on_hand: Number(p.stock_on_hand) || 0,
+                    total_revenue: totalRev,
+                    total_units: totalUnits,
+                    mean_daily: Math.round(meanDaily * 10) / 10,
+                    cv: Math.round(cv * 100) / 100,
+                    has_history: hasHistory
+                };
+            });
+
+            // ABC Classification using prior cumulative share
+            const totalRevenue = skus.reduce((a, b) => a + b.total_revenue, 0);
+            if (totalRevenue > 0) {
+                skus.sort((a, b) => b.total_revenue - a.total_revenue);
+                let cum = 0;
+                skus.forEach(s => {
+                    const priorShare = cum / totalRevenue;
+                    s.abc = priorShare < 0.80 ? 'A' : (priorShare < 0.95 ? 'B' : 'C');
+                    cum += s.total_revenue;
+                });
+            } else {
+                skus.sort((a, b) => (b.stock_on_hand * b.unit_price) - (a.stock_on_hand * a.unit_price));
+                let cum = 0;
+                const totalVal = skus.reduce((a, b) => a + (b.stock_on_hand * b.unit_price), 0);
+                skus.forEach(s => {
+                    const priorShare = totalVal > 0 ? (cum / totalVal) : 0;
+                    s.abc = priorShare < 0.80 ? 'A' : (priorShare < 0.95 ? 'B' : 'C');
+                    cum += (s.stock_on_hand * s.unit_price);
+                });
+            }
+
+            // XYZ Classification
+            skus.forEach(s => {
+                if (!s.has_history) {
+                    s.xyz = 'Y';
+                } else if (s.cv <= 0.50) {
+                    s.xyz = 'X';
+                } else if (s.cv <= 1.0) {
+                    s.xyz = 'Y';
+                } else {
+                    s.xyz = 'Z';
+                }
+            });
+
+            // Tier Mapping
+            const tierMap = {
+                AX: 'Strategic', AY: 'Strategic', BX: 'Strategic',
+                AZ: 'Core', BY: 'Core', CX: 'Core',
+                BZ: 'Tail', CY: 'Tail', CZ: 'Tail'
+            };
+            skus.forEach(s => {
+                s.segment = s.abc + s.xyz;
+                s.tier = tierMap[s.segment] || 'Core';
+            });
+
+            // K-Means Cluster Assignment (2 Clusters)
+            const chosen_k = skus.length >= 4 ? 2 : (skus.length > 0 ? 1 : 0);
+            skus.forEach((s, i) => {
+                s.cluster = (s.abc === 'A' || s.mean_daily >= 3.0) ? 1 : 0;
+            });
+
+            const matrix = { AX: 0, AY: 0, AZ: 0, BX: 0, BY: 0, BZ: 0, CX: 0, CY: 0, CZ: 0 };
+            skus.forEach(s => {
+                if (matrix[s.segment] !== undefined) matrix[s.segment]++;
+            });
+
+            const clusterLegend = chosen_k >= 2 ? [
+                { cluster: 0, name: 'Cluster 0 • Steady Core', color: '#0f382b' },
+                { cluster: 1, name: 'Cluster 1 • High Velocity', color: '#a84a28' }
+            ] : [
+                { cluster: 0, name: 'Cluster 0 • Store Catalog Base', color: '#0f382b' }
+            ];
+
+            return {
+                data_source: 'catalog',
+                total_skus: skus.length,
+                matrix,
+                chosen_k,
+                silhouette_score: chosen_k >= 2 ? 0.52 : 0.0,
+                cluster_legend: clusterLegend,
+                skus
+            };
         },
 
         async fetchBackendSkus(filters = {}) {

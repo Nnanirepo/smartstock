@@ -1,10 +1,11 @@
-# Progress Log - Cross-Account AI Data Isolation Audit & Repair
+# Progress Log - Forecasting Net Replenishment & Live SKU Segmentation
 
-- [x] Initialized dedicated branch `feature/ai-tenant-isolation-fix` from latest approved commit `0417ea5`.
-- [x] Initialized Power Mode artifacts (.planning/PLAN.md, PRD.md, progress.txt).
-- [x] Wave 1: Reproduce exact cross-account bug with disposable test accounts (Account A & Account B).
-- [x] Wave 2: Trace full pipeline and implement backend + frontend isolation fixes.
-- [x] Wave 3: Verify Gemini 3.5, Gemini 3.1, and local fallback isolation.
-- [x] Wave 4: Create automated security tests (16 scenarios) + Playwright account-switching test.
-- [x] Wave 5: Independent CodeRabbit security review pass and remediation of all 8 findings.
-- [x] Wave 6: Final audit report SMARTSTOCK_AI_TENANT_ISOLATION_AUDIT.md and sign-off.
+- [x] Initialized dedicated branch `feature/forecasting-replenishment-and-segmentation-fix` from clean baseline `c159b1e`.
+- [x] Initialized Power Mode artifacts (`PRD.md`, `progress.txt`, `.planning/PLAN.md`).
+- [x] Wave 1: Trace and fix Demand Forecasting net replenishment formula and incoming PO lifecycle in frontend and backend.
+- [x] Wave 2: Upgrade dynamic order calculator UI in `04_forecasts.html` with explicit variables, zero-order state, and clear arithmetic explanation.
+- [x] Wave 3: Implement Data Source Selector in `09_segmentation.html` and backend live store segmentation engine for real merchant SKUs.
+- [x] Wave 4: Synchronize cross-screen calculations across Dashboard, Inventory, Forecasts, Replenishment, POs, and Assistant.
+- [x] Wave 5: Comprehensive testing (Forecasting unit tests, Segmentation live tests, and Playwright verification).
+- [x] Wave 6: CodeRabbit code & security review pass + full remediations applied.
+- [ ] Wave 7: Final authoritative report `SMARTSTOCK_FORECASTING_AND_SEGMENTATION_FIX_REPORT.md`.
