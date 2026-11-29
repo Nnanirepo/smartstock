@@ -374,11 +374,11 @@ body {
     touch-action: manipulation;
   }
 
-  /* Header icon buttons touch targets */
+  /* Header icon buttons touch targets - Apple HIG 44x44px AAA compliant */
   #ed-masthead button,
   #ed-masthead a {
-    min-width: 40px;
-    min-height: 40px;
+    min-width: 44px;
+    min-height: 44px;
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -413,7 +413,7 @@ body {
   }
 }
 
-/* 2. Fixed Mobile Bottom Navigation Bar */
+/* 2. Fixed Mobile Bottom Navigation Bar (z-index: 40 ensures modals at z-50/60 cleanly overlay) */
 #ed-mobile-bottom-nav {
   position: fixed !important;
   bottom: 0 !important;
@@ -421,7 +421,7 @@ body {
   right: 0 !important;
   width: 100% !important;
   max-width: 100vw !important;
-  z-index: 50 !important;
+  z-index: 40 !important;
   background-color: var(--bg-surface) !important;
   border-top: 1px solid var(--border-hairline) !important;
   display: flex !important;

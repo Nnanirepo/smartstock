@@ -94,9 +94,23 @@
         if (open) {
             drawer.classList.add('open');
             backdrop.classList.add('open');
+            if (drawer._escHandler) {
+                window.removeEventListener('keydown', drawer._escHandler);
+            }
+            const onDrawerEsc = (e) => {
+                if (e.key === 'Escape') {
+                    toggleDrawer(false);
+                }
+            };
+            drawer._escHandler = onDrawerEsc;
+            window.addEventListener('keydown', onDrawerEsc);
         } else {
             drawer.classList.remove('open');
             backdrop.classList.remove('open');
+            if (drawer._escHandler) {
+                window.removeEventListener('keydown', drawer._escHandler);
+                drawer._escHandler = null;
+            }
         }
     }
 
@@ -178,7 +192,7 @@
         drawer.id = 'side-drawer';
         drawer.className = 'ed-sidebar';
         drawer.innerHTML = `
-            <div class="h-16 px-4 flex items-center justify-between border-b ed-rule shrink-0" style="padding-top: max(0.25rem, env(safe-area-inset-top, 0px)); height: calc(56px + max(0.25rem, env(safe-area-inset-top, 0px)));">
+            <div class="h-16 px-4 flex items-center justify-between border-b ed-rule shrink-0">
                 <a href="02_overview.html" class="flex items-center gap-2.5 min-w-0">
                     <img src="../assets/smartstock-logo.svg" alt="SmartStock" class="w-8 h-8 rounded-lg object-cover border ed-rule" />
                     <div class="min-w-0">
@@ -208,7 +222,7 @@
                 ${navHtml}
             </nav>
 
-            <div class="p-3 border-t ed-rule space-y-1.5 shrink-0" style="background:var(--bg-subtle); padding-bottom: max(1.25rem, env(safe-area-inset-bottom, 0px));">
+            <div class="p-3 border-t ed-rule space-y-1.5 shrink-0" style="background:var(--bg-subtle);">
                 ${BOTTOM_ITEMS.map(item => `
                     <a href="${item.href}" data-path="${item.path}"
                        class="flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-[13.5px] ${pageId === item.id ? 'font-semibold' : 'font-medium'}"
@@ -262,15 +276,15 @@
 
                 <!-- Theme Toggle -->
                 <button type="button" aria-label="Toggle Light or Dark theme" onclick="SmartStockEditorial.toggleTheme()"
-                        class="h-10 px-2.5 rounded-lg border ed-rule flex items-center gap-1.5 text-xs font-medium cursor-pointer transition-colors"
+                        class="h-11 min-w-[44px] px-2.5 rounded-lg border ed-rule flex items-center justify-center gap-1.5 text-xs font-medium cursor-pointer transition-colors"
                         style="background:var(--bg-subtle); color:var(--text-primary); touch-action:manipulation;">
-                    <span class="material-symbols-outlined text-[19px] ed-theme-icon">dark_mode</span>
+                    <span class="material-symbols-outlined text-[20px] ed-theme-icon">dark_mode</span>
                     <span class="hidden md:inline ed-theme-label text-[11.5px]">Light</span>
                 </button>
 
                 <!-- Store Switcher Pill -->
                 <button type="button" onclick="if(window.SmartStock) SmartStock.openStoreSwitcherModal()"
-                        class="store-pill-btn hidden md:flex h-10 px-3 rounded-lg border ed-rule items-center gap-1.5 text-xs font-semibold cursor-pointer"
+                        class="store-pill-btn hidden md:flex h-11 px-3 rounded-lg border ed-rule items-center gap-1.5 text-xs font-semibold cursor-pointer"
                         style="background:var(--bg-canvas); color:var(--text-primary); touch-action:manipulation;">
                     <span class="w-1.5 h-1.5 rounded-full" style="background:var(--accent-primary);"></span>
                     <span class="store-pill-name max-w-[110px] truncate"></span>
@@ -278,7 +292,7 @@
 
                 <!-- Notifications -->
                 <button type="button" aria-label="Notifications" onclick="if(window.SmartStock) SmartStock.openNotificationsModal()"
-                        class="relative w-10 h-10 rounded-lg border ed-rule flex items-center justify-center cursor-pointer"
+                        class="relative w-11 h-11 rounded-lg border ed-rule flex items-center justify-center cursor-pointer"
                         style="background:var(--bg-canvas); color:var(--text-primary); touch-action:manipulation;">
                     <span class="material-symbols-outlined text-[20px]">notifications</span>
                     <span class="header-notif-badge absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full text-[10px] font-tabular font-bold flex items-center justify-center"
@@ -287,7 +301,7 @@
 
                 <!-- Settings / Initial Avatar -->
                 <button type="button" aria-label="User Profile, Settings and Sign Out" onclick="SmartStockEditorial.openUserMenu()"
-                   class="w-10 h-10 rounded-full flex items-center justify-center text-xs font-bold shrink-0 border ed-rule cursor-pointer"
+                   class="w-11 h-11 rounded-full flex items-center justify-center text-xs font-bold shrink-0 border ed-rule cursor-pointer"
                    style="background:var(--accent-primary); color:var(--accent-primary-ink); touch-action:manipulation;" id="ed-header-avatar"></button>
             </div>
         `;
@@ -412,10 +426,13 @@
         const emailEl = modal.querySelector('#user-menu-email');
         if (emailEl) emailEl.textContent = email;
 
+        if (modal._escHandler) {
+            window.removeEventListener('keydown', modal._escHandler);
+            modal._escHandler = null;
+        }
         const onEsc = (e) => {
             if (e.key === 'Escape') {
                 closeUserMenu();
-                window.removeEventListener('keydown', onEsc);
             }
         };
         window.addEventListener('keydown', onEsc);
