@@ -178,7 +178,7 @@
         drawer.id = 'side-drawer';
         drawer.className = 'ed-sidebar';
         drawer.innerHTML = `
-            <div class="h-16 px-4 flex items-center justify-between border-b ed-rule shrink-0">
+            <div class="h-16 px-4 flex items-center justify-between border-b ed-rule shrink-0" style="padding-top: max(0.25rem, env(safe-area-inset-top, 0px)); height: calc(56px + max(0.25rem, env(safe-area-inset-top, 0px)));">
                 <a href="02_overview.html" class="flex items-center gap-2.5 min-w-0">
                     <img src="../assets/smartstock-logo.svg" alt="SmartStock" class="w-8 h-8 rounded-lg object-cover border ed-rule" />
                     <div class="min-w-0">
@@ -186,8 +186,8 @@
                         <span class="ed-kicker text-[9px] block mt-0.5">Retail Intelligence</span>
                     </div>
                 </a>
-                <button type="button" aria-label="Close navigation" onclick="SmartStockEditorial.toggleDrawer(false)" class="lg:hidden w-9 h-9 rounded-lg flex items-center justify-center" style="color:var(--text-secondary);">
-                    <span class="material-symbols-outlined text-[20px]">close</span>
+                <button type="button" aria-label="Close navigation" onclick="SmartStockEditorial.toggleDrawer(false)" class="lg:hidden w-11 h-11 rounded-lg flex items-center justify-center shrink-0 cursor-pointer" style="color:var(--text-secondary); touch-action:manipulation;">
+                    <span class="material-symbols-outlined text-[22px]">close</span>
                 </button>
             </div>
 
@@ -208,18 +208,18 @@
                 ${navHtml}
             </nav>
 
-            <div class="p-3 border-t ed-rule space-y-1 shrink-0" style="background:var(--bg-subtle);">
+            <div class="p-3 border-t ed-rule space-y-1.5 shrink-0" style="background:var(--bg-subtle); padding-bottom: max(1.25rem, env(safe-area-inset-bottom, 0px));">
                 ${BOTTOM_ITEMS.map(item => `
                     <a href="${item.href}" data-path="${item.path}"
-                       class="flex items-center gap-2.5 px-3 py-2 rounded-lg text-[13px] ${pageId === item.id ? 'font-semibold' : 'font-medium'}"
+                       class="flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-[13.5px] ${pageId === item.id ? 'font-semibold' : 'font-medium'}"
                        style="${pageId === item.id ? 'color:var(--accent-primary);' : 'color:var(--text-secondary);'}">
-                        <span class="material-symbols-outlined text-[18px]">${item.icon}</span>
+                        <span class="material-symbols-outlined text-[19px]">${item.icon}</span>
                         <span>${item.label}</span>
                     </a>
                 `).join('')}
                 <a href="01_signin.html" data-path="login" onclick="if(window.SmartStock) SmartStock.signOut(); return false;"
-                   class="flex items-center gap-2.5 px-3 py-2 rounded-lg text-[13px] font-semibold cursor-pointer" style="color:var(--status-danger);">
-                    <span class="material-symbols-outlined text-[18px]">logout</span>
+                   class="flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-[13.5px] font-semibold cursor-pointer" style="color:var(--status-danger);">
+                    <span class="material-symbols-outlined text-[19px]">logout</span>
                     <span>Sign Out</span>
                 </a>
             </div>
@@ -232,24 +232,24 @@
         // Top Editorial Masthead
         const header = document.createElement('header');
         header.id = 'ed-masthead';
-        header.className = 'fixed top-0 right-0 left-0 lg:left-[256px] z-30 h-16 px-4 md:px-6 flex items-center justify-between border-b ed-rule transition-colors';
+        header.className = 'fixed top-0 right-0 left-0 lg:left-[256px] z-40 h-16 px-3 sm:px-4 md:px-6 flex items-center justify-between border-b ed-rule transition-colors';
         header.style.backgroundColor = 'var(--bg-surface)';
 
         header.innerHTML = `
-            <div class="flex items-center gap-3 min-w-0">
-                <button type="button" aria-label="Open navigation menu" onclick="SmartStockEditorial.toggleDrawer(true)" class="lg:hidden w-10 h-10 -ml-1 rounded-lg flex items-center justify-center" style="color:var(--text-primary);">
-                    <span class="material-symbols-outlined text-[22px]">menu</span>
+            <div class="flex items-center gap-2 sm:gap-3 min-w-0 flex-1">
+                <button type="button" aria-label="Open navigation menu" onclick="SmartStockEditorial.toggleDrawer(true)" class="lg:hidden w-11 h-11 -ml-1 rounded-lg flex items-center justify-center shrink-0 cursor-pointer" style="color:var(--text-primary); touch-action:manipulation;">
+                    <span class="material-symbols-outlined text-[24px]">menu</span>
                 </button>
-                <div class="min-w-0">
+                <div class="min-w-0 flex-1 pr-1">
                     <div class="flex items-center gap-2">
-                        <h1 class="font-editorial text-[20px] md:text-[22px] font-semibold truncate" style="color:var(--text-primary);" id="ed-page-title"></h1>
+                        <h1 class="font-editorial text-[18px] sm:text-[20px] md:text-[22px] font-semibold truncate" style="color:var(--text-primary);" id="ed-page-title"></h1>
                         <span id="ed-mode-kicker" class="hidden xl:inline-block ed-kicker px-2 py-0.5 rounded-full" style="background:var(--bg-subtle);">Shopkeeper Business Mode</span>
                     </div>
                     ${subtitle ? `<p class="hidden sm:block text-[11.5px] truncate" style="color:var(--text-secondary);" id="ed-page-subtitle"></p>` : ''}
                 </div>
             </div>
 
-            <div class="flex items-center gap-2 md:gap-2.5 shrink-0">
+            <div class="flex items-center gap-1.5 sm:gap-2 md:gap-2.5 shrink-0">
                 <!-- Two-Level Intelligence Switcher -->
                 <div class="hidden sm:flex items-center p-0.5 rounded-lg border ed-rule" style="background:var(--bg-subtle);" role="group" aria-label="Intelligence Detail Level">
                     <button type="button" data-intel-choice="business" onclick="SmartStockEditorial.setIntelligenceMode('business')" class="ed-intel-btn px-2.5 py-1 rounded-md text-[11.5px] transition-all cursor-pointer">
@@ -262,33 +262,33 @@
 
                 <!-- Theme Toggle -->
                 <button type="button" aria-label="Toggle Light or Dark theme" onclick="SmartStockEditorial.toggleTheme()"
-                        class="h-9 px-2.5 rounded-lg border ed-rule flex items-center gap-1.5 text-xs font-medium cursor-pointer transition-colors"
-                        style="background:var(--bg-subtle); color:var(--text-primary);">
-                    <span class="material-symbols-outlined text-[18px] ed-theme-icon">dark_mode</span>
+                        class="h-10 px-2.5 rounded-lg border ed-rule flex items-center gap-1.5 text-xs font-medium cursor-pointer transition-colors"
+                        style="background:var(--bg-subtle); color:var(--text-primary); touch-action:manipulation;">
+                    <span class="material-symbols-outlined text-[19px] ed-theme-icon">dark_mode</span>
                     <span class="hidden md:inline ed-theme-label text-[11.5px]">Light</span>
                 </button>
 
                 <!-- Store Switcher Pill -->
                 <button type="button" onclick="if(window.SmartStock) SmartStock.openStoreSwitcherModal()"
-                        class="hidden md:flex h-9 px-3 rounded-lg border ed-rule items-center gap-1.5 text-xs font-semibold cursor-pointer"
-                        style="background:var(--bg-canvas); color:var(--text-primary);">
+                        class="store-pill-btn hidden md:flex h-10 px-3 rounded-lg border ed-rule items-center gap-1.5 text-xs font-semibold cursor-pointer"
+                        style="background:var(--bg-canvas); color:var(--text-primary); touch-action:manipulation;">
                     <span class="w-1.5 h-1.5 rounded-full" style="background:var(--accent-primary);"></span>
                     <span class="store-pill-name max-w-[110px] truncate"></span>
                 </button>
 
                 <!-- Notifications -->
                 <button type="button" aria-label="Notifications" onclick="if(window.SmartStock) SmartStock.openNotificationsModal()"
-                        class="relative w-9 h-9 rounded-lg border ed-rule flex items-center justify-center cursor-pointer"
-                        style="background:var(--bg-canvas); color:var(--text-primary);">
-                    <span class="material-symbols-outlined text-[19px]">notifications</span>
+                        class="relative w-10 h-10 rounded-lg border ed-rule flex items-center justify-center cursor-pointer"
+                        style="background:var(--bg-canvas); color:var(--text-primary); touch-action:manipulation;">
+                    <span class="material-symbols-outlined text-[20px]">notifications</span>
                     <span class="header-notif-badge absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full text-[10px] font-tabular font-bold flex items-center justify-center"
                           style="background:var(--accent-secondary); color:#fff;">0</span>
                 </button>
 
                 <!-- Settings / Initial Avatar -->
-                <a href="06_settings.html" aria-label="User Profile and Settings"
-                   class="w-9 h-9 rounded-full flex items-center justify-center text-xs font-bold shrink-0 border ed-rule"
-                   style="background:var(--accent-primary); color:var(--accent-primary-ink);" id="ed-header-avatar"></a>
+                <button type="button" aria-label="User Profile, Settings and Sign Out" onclick="SmartStockEditorial.openUserMenu()"
+                   class="w-10 h-10 rounded-full flex items-center justify-center text-xs font-bold shrink-0 border ed-rule cursor-pointer"
+                   style="background:var(--accent-primary); color:var(--accent-primary-ink); touch-action:manipulation;" id="ed-header-avatar"></button>
             </div>
         `;
 
@@ -304,7 +304,8 @@
         // Mobile Bottom Quick Nav (< 1024px)
         const mobileNav = document.createElement('nav');
         mobileNav.id = 'ed-mobile-bottom-nav';
-        mobileNav.className = 'lg:hidden fixed bottom-0 left-0 right-0 z-30 h-16 px-2 border-t ed-rule flex items-center justify-around';
+        mobileNav.setAttribute('aria-label', 'Mobile Bottom Navigation');
+        mobileNav.className = 'lg:hidden fixed bottom-0 left-0 right-0 z-50 px-2 border-t ed-rule flex items-center justify-around';
         mobileNav.style.backgroundColor = 'var(--bg-surface)';
         const mobileLinks = [
             { id: 'overview', label: 'Home', icon: 'dashboard', href: '02_overview.html' },
@@ -316,9 +317,9 @@
         mobileNav.innerHTML = mobileLinks.map(m => {
             const act = m.id === pageId;
             return `
-                <a href="${m.href}" class="flex flex-col items-center justify-center gap-0.5 px-3 py-1 rounded-lg text-[10.5px] ${act ? 'font-bold' : 'font-medium'}"
+                <a href="${m.href}" aria-label="${m.label}" class="flex flex-col items-center justify-center gap-0.5 px-2 py-1 rounded-lg ${act ? 'font-bold' : 'font-medium'}"
                    style="${act ? 'color:var(--accent-primary);' : 'color:var(--text-secondary);'}">
-                    <span class="material-symbols-outlined text-[20px]">${m.icon}</span>
+                    <span class="material-symbols-outlined">${m.icon}</span>
                     <span>${m.label}</span>
                 </a>
             `;
@@ -334,6 +335,104 @@
         applyIntelligenceMode(getIntelligenceMode());
     }
 
+    function openUserMenu() {
+        let modal = document.getElementById('ed-user-menu-modal');
+        if (!modal) {
+            modal = document.createElement('div');
+            modal.id = 'ed-user-menu-modal';
+            modal.className = 'fixed inset-0 z-[75] flex items-end sm:items-center justify-center p-0 sm:p-4 bg-black/60 backdrop-blur-xs transition-opacity duration-200';
+            modal.onclick = (e) => {
+                if (e.target === modal) closeUserMenu();
+            };
+            document.body.appendChild(modal);
+        }
+
+        let user = {};
+        try { user = JSON.parse(localStorage.getItem('smartstock_user') || '{}'); } catch (e) {}
+        const storeName = user.store || localStorage.getItem('smartstock_last_active_store') || 'My Store';
+        const email = user.email || 'owner@sharmakirana.in';
+        const initial = (storeName.trim().charAt(0) || 'S').toUpperCase();
+
+        modal.innerHTML = `
+            <div class="w-full sm:max-w-sm rounded-t-2xl sm:rounded-2xl border ed-rule shadow-2xl p-5 space-y-4"
+                 style="background:var(--bg-surface); padding-bottom: max(1.5rem, env(safe-area-inset-bottom, 0px));">
+                <div class="flex items-center justify-between pb-3 border-b ed-rule">
+                    <div class="flex items-center gap-3 min-w-0">
+                        <div class="w-11 h-11 rounded-full flex items-center justify-center text-sm font-bold shrink-0 border ed-rule"
+                             style="background:var(--accent-primary); color:var(--accent-primary-ink);">
+                            <span id="user-menu-initial"></span>
+                        </div>
+                        <div class="min-w-0">
+                            <h4 id="user-menu-store-name" class="font-editorial text-[17px] font-semibold truncate" style="color:var(--text-primary);"></h4>
+                            <p id="user-menu-email" class="text-xs truncate font-medium" style="color:var(--text-secondary);"></p>
+                        </div>
+                    </div>
+                    <button type="button" aria-label="Close user menu" onclick="SmartStockEditorial.closeUserMenu()"
+                            class="w-10 h-10 rounded-lg flex items-center justify-center shrink-0 cursor-pointer" style="color:var(--text-secondary); touch-action:manipulation;">
+                        <span class="material-symbols-outlined text-[20px]">close</span>
+                    </button>
+                </div>
+
+                <div class="space-y-1.5 text-sm font-medium">
+                    <a href="06_settings.html" onclick="SmartStockEditorial.closeUserMenu()"
+                       class="flex items-center gap-3 p-3 rounded-xl border ed-rule transition-colors hover:bg-black/5 dark:hover:bg-white/5 cursor-pointer"
+                       style="color:var(--text-primary); touch-action:manipulation;">
+                        <span class="material-symbols-outlined text-[20px]" style="color:var(--accent-primary);">settings</span>
+                        <span>Settings & Profile</span>
+                    </a>
+                    <button type="button" onclick="SmartStockEditorial.closeUserMenu(); if(window.SmartStock) SmartStock.openStoreSwitcherModal();"
+                            class="w-full flex items-center gap-3 p-3 rounded-xl border ed-rule text-left transition-colors hover:bg-black/5 dark:hover:bg-white/5 cursor-pointer"
+                            style="color:var(--text-primary); touch-action:manipulation;">
+                        <span class="material-symbols-outlined text-[20px]" style="color:var(--accent-secondary);">swap_horiz</span>
+                        <span>Switch Store Register</span>
+                    </button>
+                    <button type="button" onclick="SmartStockEditorial.closeUserMenu(); SmartStockEditorial.toggleTheme();"
+                            class="w-full flex items-center gap-3 p-3 rounded-xl border ed-rule text-left transition-colors hover:bg-black/5 dark:hover:bg-white/5 cursor-pointer"
+                            style="color:var(--text-primary); touch-action:manipulation;">
+                        <span class="material-symbols-outlined text-[20px] ed-theme-icon">dark_mode</span>
+                        <span>Toggle Light / Dark Theme</span>
+                    </button>
+                </div>
+
+                <div class="pt-2 border-t ed-rule">
+                    <button type="button" onclick="SmartStockEditorial.closeUserMenu(); if(window.SmartStock) SmartStock.signOut();"
+                            class="w-full h-11 rounded-xl font-semibold text-sm flex items-center justify-center gap-2 cursor-pointer transition-opacity hover:opacity-90"
+                            style="background:var(--status-danger); color:#fff; touch-action:manipulation;">
+                        <span class="material-symbols-outlined text-[19px]">logout</span>
+                        <span>Sign Out of SmartStock</span>
+                    </button>
+                </div>
+            </div>
+        `;
+
+        const initEl = modal.querySelector('#user-menu-initial');
+        if (initEl) initEl.textContent = initial;
+        const nameEl = modal.querySelector('#user-menu-store-name');
+        if (nameEl) nameEl.textContent = storeName;
+        const emailEl = modal.querySelector('#user-menu-email');
+        if (emailEl) emailEl.textContent = email;
+
+        const onEsc = (e) => {
+            if (e.key === 'Escape') {
+                closeUserMenu();
+                window.removeEventListener('keydown', onEsc);
+            }
+        };
+        window.addEventListener('keydown', onEsc);
+        modal._escHandler = onEsc;
+        modal.classList.remove('hidden');
+    }
+
+    function closeUserMenu() {
+        const modal = document.getElementById('ed-user-menu-modal');
+        if (modal) {
+            if (modal._escHandler) {
+                window.removeEventListener('keydown', modal._escHandler);
+            }
+            modal.remove();
+        }
+    }
+
     window.SmartStockEditorial = {
         renderShell,
         getTheme,
@@ -342,12 +441,14 @@
         getIntelligenceMode,
         applyIntelligenceMode,
         setIntelligenceMode: applyIntelligenceMode,
-        toggleDrawer
+        toggleDrawer,
+        openUserMenu,
+        closeUserMenu
     };
 
     if ('serviceWorker' in navigator && window.location.protocol.startsWith('http')) {
         window.addEventListener('load', function() {
-            navigator.serviceWorker.register('/sw.js?v=2.2').then(function(reg) {
+            navigator.serviceWorker.register('/sw.js?v=2.3').then(function(reg) {
                 if (reg && reg.update) reg.update();
             }).catch(function() {});
         });

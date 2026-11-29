@@ -1,41 +1,34 @@
-# PRD: Demand Forecasting Net Replenishment Fix & Live SKU Segmentation Restoration
+# PRD: Mobile UI & PWA Responsiveness Repair
 
 ## 1. Problem Statement
-1. **Demand Forecasting Net Replenishment Bug**: The order calculator in `04_forecasts.html` recommends purchasing the entire forecast horizon demand regardless of available sellable stock on hand and incoming purchase orders. For instance, when on-hand stock is 55 units and 14-day demand is 50 units, it erroneously suggests ordering 50 units (₹6,600) instead of recognizing that demand is fully covered.
-2. **SKU Segmentation Benchmark Bleed**: `09_segmentation.html` loads 500 rows from the synthetic benchmark `/skus` endpoint in Business Mode with synthetic names (`Store #5 · Item #9`) instead of analyzing the authenticated merchant's live product catalog and sales history.
-3. **Cross-Screen Consistency**: Stock and replenishment recommendations must remain synchronized across Dashboard, Inventory, Forecasting, Replenishment, POs, and Smart Assistant without double-counting received purchase orders.
+When SmartStock is opened on a mobile device or installed as a Progressive Web App (PWA) / native iOS app on iPhone:
+1. **Top Header & Dynamic Island Collision**: The top header is positioned at `top: 0` without iOS safe-area top padding, causing the header, title, hamburger menu, and action buttons to overlap with the iPhone's Dynamic Island and status bar.
+2. **Bottom Navigation Scroll Drift**: The bottom navigation moves up with page scrolling instead of remaining firmly pinned to the bottom of the viewport, and lacks safe-area bottom padding to avoid the iPhone home indicator.
+3. **Mobile Layout & Viewport Clipping**: On mobile screens (< 768px / 390px-430px), nested scrolling, table widths, and input focus triggers automatic zoom in iOS Safari due to font-size < 16px.
+4. **Desktop Preservation Invariant**: Desktop website functionality and aesthetics are already working properly and must remain 100% intact with zero visual or behavioral regressions.
 
-## 2. Personas & Use Cases
-- **Retail Store Owner (Business Mode)**:
-  - Wants accurate, cash-flow-protective purchase recommendations: only order what is actually needed after subtracting on-hand stock and confirmed incoming POs.
-  - Wants to segment their actual store inventory (e.g., Aashirvaad Atta, Fortune Oil) into ABC-XYZ matrix and clusters based on real sales.
-- **Academic Reviewer / Auditor (Academic Mode)**:
-  - Can inspect the research benchmark dataset (`/skus`), view mathematical feature spaces, and review reproducible K-Means clustering and silhouette scores.
+## 2. Requirements & Acceptance Criteria
+### A. Top Header & Safe Area
+- Header uses `padding-top: env(safe-area-inset-top, 0px)` and height `calc(56px + env(safe-area-inset-top, 0px))` on mobile (< 1024px).
+- Dynamic Island and status bar never obscure any header buttons, title, or menu.
+- Hamburger menu button has minimum 44x44px touch area and is instantly clickable.
+- Profile, settings, and logout options are easily accessible.
+- Mobile drawer (`#side-drawer`) applies safe-area insets at top and bottom so close button and sign-out button are accessible.
 
-## 3. Functional Requirements
-### A. Demand Forecasting Net Replenishment
-1. `available_supply = current_sellable_stock + eligible_confirmed_incoming_stock`.
-2. `projected_ending_stock = available_supply - forecast_horizon_demand`.
-3. `net_recommended_order_qty = max(0, forecast_horizon_demand + safety_stock_target - available_supply)`.
-4. Handle sufficient stock gracefully: show 0 recommended order quantity, ₹0 estimated cost, "Stock sufficient — no order recommended" badge, and disable auto-drafting unnecessary POs.
-5. Account for PO lifecycle: Draft POs do not count as incoming; Approved/Ordered POs count as incoming; Received POs update physical inventory exactly once and drop from incoming; Cancelled/Closed POs are excluded.
-6. Display clear arithmetic explanation to the user.
+### B. Fixed Bottom Navigation
+- Pinned to bottom: `position: fixed !important; bottom: 0 !important; left: 0 !important; right: 0 !important;`.
+- Hardware compositor layer via `-webkit-transform: translate3d(0, 0, 0); transform: translate3d(0, 0, 0);` to eliminate scrolling drift during kinetic/rubber-band scrolling.
+- Height accounts for iPhone home indicator: `height: calc(56px + env(safe-area-inset-bottom, 0px)) !important; padding-bottom: env(safe-area-inset-bottom, 0px) !important;`.
+- Page content has bottom padding `calc(72px + env(safe-area-inset-bottom, 0px))` to prevent content hiding.
+- All 5 buttons (Home, Stock, POS, AI, Advisor) have min 48px touch targets and route correctly.
 
-### B. Live SKU Segmentation Restoration
-1. Provide an explicit Data Source Selector:
-   - **My Store Catalog** (default in Business Mode)
-   - **Benchmark Dataset** (default in Academic Mode)
-2. In My Store Catalog mode:
-   - Fetch authenticated store products and sales history.
-   - Calculate live ABC (by revenue contribution) and XYZ (by coefficient of variation of daily demand).
-   - Display real product names (Floor Cleaner 1L, etc.) and real categories.
-   - Run K-Means clustering on live store features (demand volume, CV / variability).
-   - Reconcile matrix counts and table rows exactly.
-3. In Benchmark Dataset mode:
-   - Preserve existing academic `/skus` benchmark data and evaluation metrics.
-   - Clearly label provenance as "Benchmark Dataset".
+### C. Mobile Scrolling & Form UX
+- Prevent horizontal scroll: `overflow-x: hidden` on viewport.
+- Inputs, selects, and textareas have `font-size: 16px` on mobile to prevent iOS Safari auto-zoom.
+- Horizontally scrollable tables and tab lists use `-webkit-overflow-scrolling: touch;`.
+- `01_signin.html` respects `env(safe-area-inset-top, 0px)` so the logo and theme button sit below the status bar.
+- `05_replenishment.html` sticky dispatch bar respects `env(safe-area-inset-bottom, 0px)` and rests safely above the bottom navigation.
 
-### C. Cross-Screen Synchronization & Tenant Isolation
-1. Centralize replenishment and inventory availability logic in `smartstock-bridge.js`.
-2. Derive all store queries strictly from authenticated session token.
-3. Invalidate caches on inventory transactions (sales, PO receipts).
+### D. Desktop Website Preservation
+- All mobile modifications are strictly scoped to `@media (max-width: 1023px)`.
+- Desktop viewports (>= 1024px) remain identical to the existing production baseline.

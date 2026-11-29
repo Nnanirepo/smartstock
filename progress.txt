@@ -1,11 +1,11 @@
-# Progress Log - Forecasting Net Replenishment & Live SKU Segmentation
+# Progress Log - Mobile UI & PWA Responsiveness Repair
 
-- [x] Initialized dedicated branch `feature/forecasting-replenishment-and-segmentation-fix` from clean baseline `c159b1e`.
+- [x] Switched to dedicated branch `feature/mobile-pwa-responsiveness-repair`.
 - [x] Initialized Power Mode artifacts (`PRD.md`, `progress.txt`, `.planning/PLAN.md`).
-- [x] Wave 1: Trace and fix Demand Forecasting net replenishment formula and incoming PO lifecycle in frontend and backend.
-- [x] Wave 2: Upgrade dynamic order calculator UI in `04_forecasts.html` with explicit variables, zero-order state, and clear arithmetic explanation.
-- [x] Wave 3: Implement Data Source Selector in `09_segmentation.html` and backend live store segmentation engine for real merchant SKUs.
-- [x] Wave 4: Synchronize cross-screen calculations across Dashboard, Inventory, Forecasts, Replenishment, POs, and Assistant.
-- [x] Wave 5: Comprehensive testing (Forecasting unit tests, Segmentation live tests, and Playwright verification).
-- [x] Wave 6: CodeRabbit code & security review pass + full remediations applied.
-- [ ] Wave 7: Final authoritative report `SMARTSTOCK_FORECASTING_AND_SEGMENTATION_FIX_REPORT.md`.
+- [x] Wave 1: Implement mobile safe area, header, drawer, and bottom navigation CSS in `stitch/editorial-theme.css`.
+- [x] Wave 2: Upgrade `stitch/editorial-shell.js` for safe-area insets, Dynamic Island clearance, 44px touch targets, quick profile/logout menu, and fixed bottom navigation.
+- [x] Wave 3: Responsive audit across all 13 screens (`01_signin.html` through `12_suppliers.html`), fixing `01_signin.html` safe-area top, `05_replenishment.html` sticky bottom bar, and table/modal responsiveness.
+- [x] Wave 4: Sync all web assets to `SmartStock/stitch/` and rebuild iOS Xcode project (`xcodebuild`).
+- [x] Wave 5: Comprehensive testing (Desktop regression check + Mobile 390px/430px iPhone verification with Playwright).
+- [x] Wave 6: CodeRabbit code review pass & remediation.
+- [x] Wave 7: Final verification & user guidance report (`SMARTSTOCK_MOBILE_UI_AND_PWA_REPAIR_REPORT.md`).

@@ -1,5 +1,5 @@
-// SmartStock PWA Service Worker — v2.2 (Network-First Strategy)
-const CACHE_NAME = 'smartstock-pwa-v2.2';
+// SmartStock PWA Service Worker — v2.3 (Network-First Strategy)
+const CACHE_NAME = 'smartstock-pwa-v2.3';
 const STATIC_ASSETS = [
   '/',
   '/index.html',
