@@ -20,7 +20,9 @@
   <script>
     if ('serviceWorker' in navigator && window.location.protocol.startsWith('http')) {
       window.addEventListener('load', () => {
-        navigator.serviceWorker.register('sw.js').catch(() => {});
+        navigator.serviceWorker.register('sw.js?v=2.1').then(reg => {
+          if (reg && reg.update) reg.update();
+        }).catch(() => {});
       });
     }
     // Automatically open the full application screen on mobile or standalone home screen launch

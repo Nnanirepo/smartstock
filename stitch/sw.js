@@ -1,5 +1,5 @@
-// SmartStock PWA Service Worker
-const CACHE_NAME = 'smartstock-pwa-v1';
+// SmartStock PWA Service Worker — v2.1 (Network-First Strategy)
+const CACHE_NAME = 'smartstock-pwa-v2.1';
 const STATIC_ASSETS = [
   '/',
   '/index.html',
@@ -12,15 +12,16 @@ const STATIC_ASSETS = [
   '/assets/icon-maskable.png',
   '/editorial-theme.css',
   '/editorial-shell.js',
-  '/smartstock-bridge.js',
+  '/smartstock-bridge.js?v=2.1',
   '/screens/01_signin.html'
 ];
 
 self.addEventListener('install', (event) => {
+  self.skipWaiting();
   event.waitUntil(
     caches.open(CACHE_NAME).then((cache) => {
       return cache.addAll(STATIC_ASSETS);
-    }).then(() => self.skipWaiting())
+    })
   );
 });
 
@@ -39,9 +40,20 @@ self.addEventListener('fetch', (event) => {
   if (event.request.url.includes('/api/') || event.request.method !== 'GET') {
     return;
   }
+
+  // Network-First Strategy: always fetch fresh from network to display live code changes.
+  // Fall back to cache only when completely offline.
   event.respondWith(
-    caches.match(event.request).then((cachedResponse) => {
-      return cachedResponse || fetch(event.request);
-    })
+    fetch(event.request)
+      .then((networkResponse) => {
+        if (networkResponse && networkResponse.status === 200 && networkResponse.type === 'basic') {
+          const responseToCache = networkResponse.clone();
+          caches.open(CACHE_NAME).then((cache) => {
+            cache.put(event.request, responseToCache);
+          });
+        }
+        return networkResponse;
+      })
+      .catch(() => caches.match(event.request))
   );
 });
