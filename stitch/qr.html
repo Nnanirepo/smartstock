@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>SmartStock — iPhone Installation QR Code</title>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Hanken+Grotesk:wght@400;500;600;700&family=Newsreader:ital,wght@0,600;1,600&display=swap">
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="stylesheet" href="editorial-theme.css">
+</head>
+<body class="min-h-screen flex items-center justify-center p-4 bg-[#080c0a] text-[#f2efe9] antialiased">
+  <div class="max-w-md w-full bg-[#121815] border border-[#25362f] rounded-3xl p-6 sm:p-8 shadow-2xl text-center space-y-6">
+    <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[#1c2823] text-emerald-400 text-xs font-semibold">
+      <span>● Live Local Server</span>
+      <span class="text-zinc-500">•</span>
+      <span>Wi-Fi: 192.168.1.5</span>
+    </div>
+
+    <div>
+      <h1 class="font-serif text-2xl sm:text-3xl font-semibold text-white">Install on iPhone 16 Pro Max</h1>
+      <p class="text-xs text-zinc-400 mt-1.5">Scan this QR code with your iPhone Camera to open and install SmartStock</p>
+    </div>
+
+    <!-- QR Code Card -->
+    <div class="bg-white p-5 rounded-2xl inline-block shadow-inner mx-auto">
+      <img src="assets/install-qr.svg" alt="Install QR Code" class="w-56 h-56 mx-auto">
+    </div>
+
+    <div class="text-xs text-zinc-300 font-mono bg-[#1c2823] py-2 px-3 rounded-xl border border-[#25362f]">
+      http://192.168.1.5:3000/screens/01_signin.html
+    </div>
+
+    <!-- 3 Quick Steps -->
+    <div class="text-left space-y-3 pt-2 text-xs text-zinc-300">
+      <div class="flex items-start gap-3">
+        <span class="w-6 h-6 rounded-full bg-emerald-900/60 text-emerald-400 font-bold flex items-center justify-center shrink-0 text-[11px]">1</span>
+        <p>Make sure your iPhone 16 Pro Max is on the <strong>same Wi-Fi network</strong> as this Mac.</p>
+      </div>
+      <div class="flex items-start gap-3">
+        <span class="w-6 h-6 rounded-full bg-emerald-900/60 text-emerald-400 font-bold flex items-center justify-center shrink-0 text-[11px]">2</span>
+        <p>Open the <strong>Camera app</strong> on your iPhone and point it at the QR code above, then tap the yellow link bubble.</p>
+      </div>
+      <div class="flex items-start gap-3">
+        <span class="w-6 h-6 rounded-full bg-emerald-900/60 text-emerald-400 font-bold flex items-center justify-center shrink-0 text-[11px]">3</span>
+        <p>In Safari, tap the <strong>Share</strong> button (box with upward arrow) $\rightarrow$ scroll down and tap <strong>Add to Home Screen</strong> $\rightarrow$ tap <strong>Add</strong>.</p>
+      </div>
+    </div>
+
+    <div class="pt-2 border-t border-[#25362f] text-[11px] text-zinc-500">
+      SmartStock will launch in standalone full-screen app mode with the official Kirana icon.
+    </div>
+  </div>
+</body>
+</html>
