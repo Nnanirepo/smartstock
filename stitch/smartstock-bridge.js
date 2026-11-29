@@ -176,11 +176,72 @@
         },
 
         formatINR(amount) {
-            const num = Number(amount) || 0;
-            return '₹' + num.toLocaleString('en-IN', {
-                maximumFractionDigits: 2,
-                minimumFractionDigits: 0
+            if (amount === null || amount === undefined || isNaN(Number(amount))) return '₹0';
+            const num = Number(amount);
+            const isNegative = num < 0;
+            const absNum = Math.abs(num);
+            // Preserve decimal paise only when meaningful (actual fractional paise)
+            const isFractional = (Math.round(absNum * 100) % 100) !== 0;
+            const formatted = absNum.toLocaleString('en-IN', {
+                minimumFractionDigits: isFractional ? 2 : 0,
+                maximumFractionDigits: 2
             });
+            return (isNegative ? '-₹' : '₹') + formatted;
+        },
+
+        formatNumber(num, maxDecimals = 0) {
+            if (num === null || num === undefined || isNaN(Number(num))) return '0';
+            const n = Number(num);
+            const isFractional = n % 1 !== 0;
+            return n.toLocaleString('en-IN', {
+                minimumFractionDigits: 0,
+                maximumFractionDigits: isFractional ? Math.max(maxDecimals, 1) : 0
+            });
+        },
+
+        formatQty(qty, unit = 'units') {
+            if (qty === null || qty === undefined || isNaN(Number(qty))) return `0 ${unit}`;
+            const num = Number(qty);
+            const isFractional = (Math.round(num * 100) % 100) !== 0;
+            const formatted = num.toLocaleString('en-IN', {
+                minimumFractionDigits: 0,
+                maximumFractionDigits: isFractional ? 2 : 0
+            });
+            const singularUnit = unit.replace(/s$/, '');
+            const finalUnit = Math.abs(num) === 1 ? singularUnit : unit;
+            return `${formatted} ${finalUnit}`;
+        },
+
+        formatPercent(val, maxDecimals = 1) {
+            if (val === null || val === undefined || isNaN(Number(val))) return '0%';
+            const num = Number(val);
+            const isWhole = (num % 1) === 0;
+            return num.toLocaleString('en-IN', {
+                minimumFractionDigits: 0,
+                maximumFractionDigits: isWhole ? 0 : maxDecimals
+            }) + '%';
+        },
+
+        formatDate(dateInput, includeTime = false) {
+            if (!dateInput) return '—';
+            try {
+                const d = new Date(dateInput);
+                if (isNaN(d.getTime())) return String(dateInput);
+                const options = {
+                    timeZone: 'Asia/Kolkata',
+                    day: 'numeric',
+                    month: 'short',
+                    year: 'numeric'
+                };
+                if (includeTime) {
+                    options.hour = '2-digit';
+                    options.minute = '2-digit';
+                    options.hour12 = true;
+                }
+                return d.toLocaleDateString('en-IN', options);
+            } catch (e) {
+                return String(dateInput);
+            }
         },
 
         toPaise(amount) {
@@ -2231,9 +2292,9 @@
             if (qtyInput) {
                 const targetUnits = cfg.defaultUnits;
                 qtyInput.value = targetUnits;
-                const totalCost = (targetUnits * unitCost).toFixed(2);
-                if (costDisp) costDisp.textContent = '₹' + Number(totalCost).toLocaleString('en-IN') + ' est.';
-                if (poBtn) poBtn.textContent = `Create Purchase Order Draft with ${targetUnits} units (${days}d cover)`;
+                const totalCost = targetUnits * unitCost;
+                if (costDisp) costDisp.textContent = `${this.formatINR(totalCost)} est.`;
+                if (poBtn) poBtn.textContent = `Create Purchase Order Draft with ${this.formatQty(targetUnits)} (${days}d cover)`;
             }
 
             if (!silent) {
@@ -3190,12 +3251,21 @@
             }
 
             const fallback = {
-                stock_health_status: outItems.length > 0 ? "Critical Stockouts" : (lowItems.length > 0 ? "Action Needed" : "Optimal Health"),
-                critical_risks: lowItems.map(p => `${this.escapeHtml(p.name)}: Current stock (${p.stock_on_hand}) is below reorder threshold (${p.reorder_point || 10}).`),
-                recommendations: lowItems.map(p => `Dispatch PO for ${Math.max(10, (p.reorder_point || 10) * 2 - p.stock_on_hand)} units of ${this.escapeHtml(p.name)}.`),
-                summary: lowItems.length === 0
-                    ? `All ${products.length} products have healthy inventory buffers. Operations are running smoothly.`
-                    : `${lowItems.length} products require restocking to prevent missed customer sales.`
+                source: 'local_heuristic',
+                stock_health_status: outItems.length > 0 ? "Stockouts Detected" : (lowItems.length > 0 ? "Reorder Action Needed" : "Stock Readiness Healthy"),
+                title: outItems.length > 0 ? "Inventory Stockout Notice" : (lowItems.length > 0 ? "Stock Readiness & Reorder Briefing" : "Store Inventory & Seasonal Briefing"),
+                summary: outItems.length > 0
+                    ? `${outItems.length} product(s) are currently out of stock. Immediate purchase orders are required.`
+                    : (lowItems.length > 0
+                        ? `Zero stockouts across your ${products.length} catalog products. ${lowItems.length} item(s) are at or below reorder points (the minimum stock level at which you should reorder).`
+                        : `All ${products.length} catalog products maintain adequate buffer above reorder points. Operations are running smoothly.`),
+                priority_items: [
+                    ...outItems.slice(0, 1).map(p => `• ${p.name}: 0 units on hand vs reorder point of ${this.formatQty(p.reorder_point || 5)}. Action: Place immediate purchase order.`),
+                    ...lowItems.slice(0, 2).map(p => `• ${p.name}: ${this.formatQty(p.stock_on_hand)} on hand vs reorder threshold of ${this.formatQty(p.reorder_point || 5)}. Action: Reorder with ${p.supplier || 'supplier'}.`)
+                ],
+                next_step: lowItems.length > 0
+                    ? "Recommended Next Step: Open the Replenishment Engine to review and dispatch draft purchase orders."
+                    : "Recommended Next Step: Review upcoming weekend forecasts to verify essential staple stocks remain covered."
             };
 
             const token = this.getAuthToken();
@@ -3220,12 +3290,15 @@
                 const data = await res.json();
                 if (data && data.status === 'ok') {
                     const parsedData = {
+                        source: data.source || 'gemini',
+                        model: data.model,
                         stock_health_status: (data.metrics?.out_of_stock > 0)
-                            ? "Critical Stockouts"
-                            : ((data.metrics?.low_stock > 0) ? "Action Needed" : "Optimal Health"),
-                        critical_risks: fallback.critical_risks,
-                        recommendations: fallback.recommendations,
-                        summary: data.analysis || fallback.summary
+                            ? "Stockouts Detected"
+                            : ((data.metrics?.low_stock > 0) ? "Reorder Action Needed" : "Stock Readiness Healthy"),
+                        raw_analysis: data.analysis || '',
+                        summary: data.analysis || fallback.summary,
+                        priority_items: fallback.priority_items,
+                        next_step: fallback.next_step
                     };
                     localStorage.setItem(cacheKey, JSON.stringify({
                         timestamp: now,
@@ -3233,8 +3306,8 @@
                         data: parsedData
                     }));
 
-                    const srcLabel = data.source === 'gemini-2.5-flash' ? 'Gemini 2.5 Flash' : 'SmartStock AI';
-                    this.showToast(`AI Analysis generated via ${srcLabel}`, 'success');
+                    const srcLabel = data.source === 'gemini' ? (data.model ? `Gemini (${data.model})` : 'Gemini Advisor') : 'Local Store Advisor';
+                    this.showToast(`Store briefing updated via ${srcLabel}`, 'success');
                     return parsedData;
                 }
             } catch (err) {
@@ -3303,30 +3376,27 @@
                 return;
             }
 
+            const initialSource = 'Checking briefing...';
             container.innerHTML = `
-                <div class="bg-surface-container-lowest p-space-md rounded-2xl shadow-sm border border-secondary/20 relative overflow-hidden space-y-3">
-                    <div class="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-primary via-secondary to-primary-container"></div>
-                    <div class="flex items-center justify-between">
+                <div class="ed-well p-4 space-y-3 relative">
+                    <div class="flex items-center justify-between pb-2 border-b ed-rule">
                         <div class="flex items-center gap-2">
-                            <span class="material-symbols-outlined text-secondary text-[22px]">auto_awesome</span>
+                            <span class="material-symbols-outlined text-[18px]" style="color:var(--accent-primary);">storefront</span>
                             <div>
-                                <h3 class="font-bold text-sm text-primary flex items-center gap-1.5">
-                                    AI Store Intelligence
-                                    <span class="px-2 py-0.5 rounded-full bg-primary-fixed text-on-primary-fixed text-[9px] font-bold uppercase tracking-wider">Gemini 2.5 Flash</span>
-                                </h3>
-                                <p class="text-[11px] text-on-surface-variant">Real-time inventory analysis & demand predictions</p>
+                                <h4 class="font-semibold text-xs" style="color:var(--text-primary);" id="ai-advisor-title">Store Advisor Digest</h4>
+                                <span id="ai-advisor-source-badge" class="ed-badge ed-badge-neutral text-[9.5px]">Loading...</span>
                             </div>
                         </div>
-                        <button onclick="SmartStock.refreshAIAnalysis()" class="px-2.5 h-7 rounded-lg bg-surface-container hover:bg-surface-variant text-on-surface font-semibold text-[11px] flex items-center gap-1 cursor-pointer active:scale-95 transition-all" title="Refresh Analysis">
-                            <span class="material-symbols-outlined text-[13px] text-secondary">sync</span>
+                        <button onclick="SmartStock.refreshAIAnalysis()" class="ed-btn-secondary px-2.5 h-7 text-[11px] font-semibold flex items-center gap-1 cursor-pointer" title="Refresh Analysis">
+                            <span class="material-symbols-outlined text-[13px]">sync</span>
                             <span>Refresh</span>
                         </button>
                     </div>
 
                     <div id="ai-insights-content" class="space-y-2.5 pt-1">
-                        <div class="flex items-center gap-2 text-xs text-on-surface-variant">
-                            <span class="inline-block w-2 h-2 rounded-full bg-secondary animate-pulse"></span>
-                            <span>Consulting Gemini intelligence...</span>
+                        <div class="flex items-center gap-2 text-xs" style="color:var(--text-secondary);">
+                            <span class="inline-block w-2 h-2 rounded-full animate-pulse" style="background:var(--accent-primary);"></span>
+                            <span>Retrieving store operations briefing...</span>
                         </div>
                     </div>
                 </div>
@@ -3334,58 +3404,68 @@
 
             const aiData = await this.runAIInventoryAnalysis();
             const contentEl = document.getElementById('ai-insights-content');
+            const sourceBadge = document.getElementById('ai-advisor-source-badge');
+            const titleEl = document.getElementById('ai-advisor-title');
             if (!contentEl || !aiData) return;
 
-            const isCritical = (aiData.stock_health_status || '').toLowerCase().includes('critical') || (aiData.stock_health_status || '').toLowerCase().includes('action');
-            const badgeColor = isCritical ? 'bg-secondary-fixed text-on-secondary-fixed' : 'bg-primary-fixed text-on-primary-fixed';
-
-            let risksHtml = '';
-            if (aiData.critical_risks && aiData.critical_risks.length > 0) {
-                risksHtml = `
-                    <div class="space-y-1">
-                        <span class="text-[10px] font-bold uppercase tracking-wider text-outline block">Stockout Risk Alerts</span>
-                        ${aiData.critical_risks.slice(0, 2).map(r => `
-                            <div class="p-2 rounded-lg bg-error-container/20 border border-error/10 text-xs flex items-start gap-1.5">
-                                <span class="material-symbols-outlined text-error text-[15px] shrink-0 mt-0.5">warning</span>
-                                <span class="text-on-surface leading-snug">${this.escapeHtml(r)}</span>
-                            </div>
-                        `).join('')}
-                    </div>
-                `;
+            const isGemini = aiData.source === 'gemini';
+            const srcText = isGemini ? (aiData.model ? `Gemini (${aiData.model})` : 'Gemini Advisor') : 'Local Store Advisor';
+            if (sourceBadge) {
+                sourceBadge.textContent = srcText;
+                sourceBadge.className = isGemini ? 'ed-badge ed-badge-success text-[9.5px]' : 'ed-badge ed-badge-neutral text-[9.5px]';
             }
 
-            let recsHtml = '';
-            if (aiData.recommendations && aiData.recommendations.length > 0) {
-                recsHtml = `
-                    <div class="space-y-1">
-                        <span class="text-[10px] font-bold uppercase tracking-wider text-outline block">Smart Replenishment Actions</span>
-                        ${aiData.recommendations.slice(0, 2).map(rec => `
-                            <div class="p-2 rounded-lg bg-surface-container-low text-xs flex items-start gap-1.5">
-                                <span class="material-symbols-outlined text-secondary text-[15px] shrink-0 mt-0.5">check_circle</span>
-                                <span class="text-on-surface leading-snug">${this.escapeHtml(rec)}</span>
+            const isCritical = (aiData.stock_health_status || '').toLowerCase().includes('stockout') || (aiData.stock_health_status || '').toLowerCase().includes('action');
+            const statusBadgeCls = isCritical ? 'ed-badge ed-badge-warning' : 'ed-badge ed-badge-success';
+
+            // Clean format raw analysis if structured text was returned
+            let bodyHtml = '';
+            if (aiData.raw_analysis) {
+                const cleaned = this.escapeHtml(aiData.raw_analysis)
+                    .replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>')
+                    .replace(/\n\n/g, '</p><p class="text-xs leading-relaxed" style="color:var(--text-primary);">')
+                    .replace(/\n/g, '<br>');
+                bodyHtml = `<div class="space-y-2 text-xs leading-relaxed" style="color:var(--text-primary);"><p class="text-xs leading-relaxed" style="color:var(--text-primary);">${cleaned}</p></div>`;
+            } else {
+                const title = aiData.title || 'Store Inventory & Seasonal Briefing';
+                const summary = aiData.summary || '';
+                const items = aiData.priority_items || [];
+                const nextStep = aiData.next_step || '';
+
+                if (titleEl) titleEl.textContent = title;
+
+                bodyHtml = `
+                    <div class="space-y-2.5 text-xs">
+                        <p class="leading-relaxed font-medium" style="color:var(--text-primary);">${this.escapeHtml(summary)}</p>
+                        ${items.length > 0 ? `
+                            <div class="space-y-1.5 pt-1 border-t ed-rule">
+                                <span class="text-[10.5px] uppercase tracking-wider font-semibold block" style="color:var(--text-secondary);">Priority Items</span>
+                                ${items.map(it => `<div class="ed-well p-2 text-[11.5px] leading-snug" style="color:var(--text-primary);">${this.escapeHtml(it)}</div>`).join('')}
                             </div>
-                        `).join('')}
+                        ` : ''}
+                        ${nextStep ? `
+                            <div class="pt-1.5 flex items-center justify-between gap-2 border-t ed-rule">
+                                <span class="text-[11.5px] font-semibold" style="color:var(--accent-primary);">${this.escapeHtml(nextStep)}</span>
+                                <a href="05_replenishment.html" class="ed-btn-primary px-2.5 py-1 text-[11px] shrink-0">Open Queue →</a>
+                            </div>
+                        ` : ''}
                     </div>
                 `;
             }
 
             contentEl.innerHTML = `
-                <div class="flex items-center justify-between">
-                    <span class="text-xs font-semibold text-on-surface">Store Health Status</span>
-                    <span class="px-2.5 py-0.5 rounded-full ${badgeColor} text-[10px] font-bold uppercase tracking-wider">
-                        ${this.escapeHtml(aiData.stock_health_status)}
+                <div class="flex items-center justify-between pb-1">
+                    <span class="text-xs font-semibold" style="color:var(--text-secondary);">Inventory Readiness</span>
+                    <span class="${statusBadgeCls} text-[10px] font-semibold">
+                        ${this.escapeHtml(aiData.stock_health_status || 'Healthy')}
                     </span>
                 </div>
-                <p class="text-xs text-on-surface leading-relaxed bg-surface-container-low p-2.5 rounded-xl border border-outline/10">
-                    ${this.escapeHtml(aiData.summary)}
-                </p>
-                ${risksHtml}
-                ${recsHtml}
+                ${bodyHtml}
             `;
         },
 
         async refreshAIAnalysis() {
-            this.showToast('Refreshing analysis with Gemini 2.5 Flash...', 'info');
+            this.showToast('Refreshing Store Advisor briefing...', 'info');
             const products = await this.getProducts();
             await this.runAIInventoryAnalysis(true);
             await this.renderAIIntelligenceCard(products);
@@ -4878,11 +4958,11 @@
                 const slowTied = document.querySelector('.text-secondary.font-semibold');
                 if (slowTied) {
                     if (summary.costAvailable && summary.grossMargin !== null) {
-                        slowTied.textContent = `${summary.grossMargin.toFixed(1)}% margin`;
+                        slowTied.textContent = `${SmartStock.formatPercent(summary.grossMargin)} margin`;
                     } else if (!summary.costAvailable) {
                         slowTied.textContent = 'Unavailable';
                     } else if (products.length === 0) {
-                        slowTied.textContent = '₹0.00';
+                        slowTied.textContent = '₹0';
                     }
                 }
 
@@ -5945,27 +6025,27 @@
             const q = (promptText || '').toLowerCase();
             let reply = '';
             if (/\b(hi|hello|hey|namaste|good morning)\b/.test(q)) {
-                reply = `Namaste! I am your store advisor. I can help you analyze urgent reorders, top-selling items, slow-moving stock, or pending purchase orders across your ${products.length} catalog SKUs. What would you like to review?`;
+                reply = `Welcome! I am your store advisor. I can help you review replenishment priorities, top-selling items, slow-moving stock, or pending purchase orders across your ${this.formatNumber(products.length)} catalog SKUs. What would you like to check?`;
             } else if (/\b(supplier|suppliers|vendor|distributor)\b/.test(q)) {
                 const pending = orders.filter(o => o.status !== 'completed' && o.status !== 'cancelled');
-                reply = `You have ${orders.length} total recorded purchase orders (${pending.length} pending delivery). Registered suppliers include Metro Wholesale and regional distribution depots.`;
+                reply = `You have ${this.formatNumber(orders.length)} total recorded purchase orders (${this.formatNumber(pending.length)} pending delivery). Registered suppliers include Metro Wholesale and regional distribution depots.`;
             } else if (/\b(slow|slowly|not selling|dead stock)\b/.test(q)) {
                 const soldNames = new Set(sales.map(s => s.product_name));
                 const unsold = products.filter(p => !soldNames.has(p.name));
                 reply = unsold.length > 0
-                    ? `Found ${unsold.length} item(s) with no recent sales recorded: ${unsold.slice(0, 3).map(p => p.name).join(', ')}.`
-                    : `All ${products.length} products have recorded sales activity in the ledger.`;
+                    ? `Found ${this.formatNumber(unsold.length)} item(s) with no recent sales recorded: ${unsold.slice(0, 3).map(p => p.name).join(', ')}.`
+                    : `All ${this.formatNumber(products.length)} products have recorded sales activity in the ledger.`;
             } else if (/\b(reorder|urgently|urgent|buy)\b/.test(q)) {
                 if (outItems.length + lowItems.length === 0) {
-                    reply = `All ${products.length} catalog items are currently stocked above reorder points. No urgent purchases needed today.`;
+                    reply = `All ${this.formatNumber(products.length)} catalog items are currently stocked above reorder points. No urgent purchases needed today.`;
                 } else {
-                    const topUrgent = [...outItems, ...lowItems].slice(0, 4).map(p => `${p.name} (${p.stock_on_hand} left, reorder at ${p.reorder_point || 5})`).join('; ');
-                    reply = `${outItems.length} out-of-stock and ${lowItems.length} low-stock items require attention: ${topUrgent}. Open Replenishment Engine to dispatch draft purchase orders.`;
+                    const topUrgent = [...outItems, ...lowItems].slice(0, 4).map(p => `${p.name} (${this.formatQty(p.stock_on_hand)} on hand, reorder point ${this.formatQty(p.reorder_point || 5)})`).join('; ');
+                    reply = `${this.formatNumber(outItems.length)} out-of-stock and ${this.formatNumber(lowItems.length)} low-stock items require attention: ${topUrgent}. Open Replenishment Engine to dispatch draft purchase orders.`;
                 }
             } else if (/\b(sale|sales|revenue|profit|fast|fastest|top)\b/.test(q)) {
-                reply = `Today's recorded revenue is ${this.formatINR(summaryToday.revenue)} across ${summaryToday.count} transactions (${summaryToday.totalUnits} units). Total historical sales logged: ${sales.length}.`;
+                reply = `Today's recorded revenue is ${this.formatINR(summaryToday.revenue)} across ${this.formatNumber(summaryToday.count)} transactions (${this.formatQty(summaryToday.totalUnits)}). Total historical sales logged: ${this.formatNumber(sales.length)}.`;
             } else {
-                reply = `Store Catalog: ${products.length} SKUs (${outItems.length} out of stock, ${lowItems.length} low stock). Today's sales: ${this.formatINR(summaryToday.revenue)}. Ask about reorders, daily revenue, slow-moving items, or pending supplier deliveries.`;
+                reply = `Store Catalog: ${this.formatNumber(products.length)} SKUs (${this.formatNumber(outItems.length)} out of stock, ${this.formatNumber(lowItems.length)} low stock). Today's sales: ${this.formatINR(summaryToday.revenue)}. Ask about reorders, daily revenue, slow-moving items, or pending supplier deliveries.`;
             }
 
             return {

@@ -1778,6 +1778,8 @@ def get_user_segments(
 
 from app.services.assistant_intelligence import (
     build_grounded_store_context,
+    format_inr,
+    format_qty,
     generate_local_heuristic_response,
 )
 from app.services.gemini_router import router as gemini_router
@@ -1817,7 +1819,9 @@ def ai_assistant_endpoint(
     suppliers = [dict(r) for r in cursor.fetchall()]
 
     store_name = current_user.get("store_name", "My Store")
-    user_prompt = (req.prompt or "").strip() or "Provide a 3-bullet store operations and inventory health summary."
+    user_prompt = (req.prompt or "").strip()
+    if not user_prompt:
+        user_prompt = "Provide store operations and inventory health summary." if req.context_type == "store_summary" else "Summarize store status."
 
     # Build grounded store context
     ctx = build_grounded_store_context(
@@ -1840,27 +1844,36 @@ def ai_assistant_endpoint(
         return generate_local_heuristic_response(user_prompt, ctx, fallback_reason="all_models_quota_exhausted")
 
     # Build system instruction with anti-hallucination rules and intent guidance
+    seasonal_lines = []
+    for ev in ctx.get("seasonal_events", []):
+        ev_status = "Active now" if ev.get("is_ongoing") else f"Starts in {ev.get('days_until_start', 0)}d"
+        seasonal_lines.append(f"- {ev.get('name')}: {ev.get('description')} (Status: {ev_status})")
+    seasonal_section = "\n".join(seasonal_lines) if seasonal_lines else "No major retail festival windows in the next 45 days."
+
     system_instruction = (
         f"You are SmartStock AI Assistant, an expert, practical retail inventory and operations advisor for Indian kirana storekeeper '{store_name}' ({clean_email}).\n\n"
         "GROUNDED STORE TRUTH (AUTHENTICATED TENANT DATA):\n"
         "Active Catalog & Current Inventory:\n" + ("\n".join(ctx["catalog_lines"]) if ctx["catalog_lines"] else "No products registered.") + "\n\n"
-        "Recent Sales Highlights:\n" + ("\n".join(ctx["sales_lines"]) if ctx["sales_lines"] else "No recent sales recorded.") + f"\nTotal recorded revenue: ₹{ctx['total_sales_amt']:,.2f} across {len(sales)} transaction(s).\n\n"
+        "Recent Sales Highlights:\n" + ("\n".join(ctx["sales_lines"]) if ctx["sales_lines"] else "No recent sales recorded.") + f"\n{ctx['sales_period_label']}.\n\n"
         "Pending Purchase Orders (In-Transit):\n" + ("\n".join(ctx["pending_po_lines"]) if ctx["pending_po_lines"] else "No active purchase orders.") + "\n\n"
         "Verified Suppliers:\n" + ("\n".join(ctx["supplier_lines"]) if ctx["supplier_lines"] else "No suppliers registered.") + "\n\n"
-        "Seasonal & Demand Context:\n"
-        "- High-cyclicality retail patterns: Kirana staples (Atta, Oil, Rice, Spices, Biscuits) experience strong weekend surges (7-day seasonality).\n"
-        "- Festive demand assumption: In Indian retail, cooking oils, flours, ghee, sweets, and packaged biscuits often surge during major festivals. (Note: Treat festive demand surge percentages as planning assumptions requiring merchant verification; do not cite fabricated historical facts.)\n\n"
+        "Inventory Health Categorization:\n"
+        f"- Out of stock: {len(ctx['out_of_stock'])} items\n"
+        f"- Uncovered low stock (immediate order needed): {len(ctx['immediate_replenishment'])} items\n"
+        f"- Covered low stock (in-transit deliveries pending): {len(ctx['covered_by_incoming'])} items\n"
+        f"- Approaching reorder threshold (the minimum stock level at which to reorder): {len(ctx['approaching_rop'])} items\n"
+        f"- Healthy buffer: {len(ctx['healthy_stock'])} items\n\n"
+        "Upcoming Indian Retail Calendar & Demand Windows:\n" + seasonal_section + "\n\n"
         "CRITICAL OPERATING RULES:\n"
         "1. Ground all recommendations STRICTLY in the storekeeper's actual catalog, inventory numbers, sales, and supplier data above.\n"
         "2. NEVER invent, hallucinate, or fabricate product names, prices, stock levels, or supplier details not listed above.\n"
-        "3. Answer practically, concisely, and supportively in clear shopkeeper-friendly language.\n"
-        "4. For greetings ('Hi', 'Hello'): Respond with a warm, natural shopkeeper greeting and offer assistance. DO NOT output an unsolicited inventory health report or out-of-stock warning.\n"
-        "5. For urgent replenishment queries: Rank products by actual urgency (stock on hand vs ROP, lead time). Check pending in-transit purchase orders and explicitly note them so the merchant does not double-order.\n"
-        "6. For stockout prevention: Provide 3 concrete, distinct, actionable steps based on the actual inventory data.\n"
-        "7. For sales/revenue: Rank products using actual recorded sales transactions.\n"
-        "8. For slow-moving items: Identify products in the catalog with zero or low recent sales.\n"
-        "9. For suppliers: Direct the merchant to the specific registered supplier, phone number, and lead time.\n"
-        "10. If the requested information is not present in store records, state so politely rather than guessing."
+        "3. Tone: Direct, respectful, and practical Indian retail business advisor. Strictly DO NOT use decorative markdown headings (###, 🌟, 🚀), random emojis, excessive bolding, or Latin jargon.\n"
+        "4. DO NOT repeat greetings ('Namaste Sharma-ji', 'Hello', 'As an AI...') on briefings or operations summaries. Jump directly to the facts.\n"
+        "5. Inventory Health Integrity: Never claim 'all products are healthy' if items are below or approaching reorder points. Accurately distinguish uncovered deficits from items covered by in-transit orders.\n"
+        "6. Seasonal/Festival Guidance: If prior-year festival sales are not present in the store ledger, clearly frame advice as a 'General planning suggestion' rather than verified store history. Never cite fabricated percentage surges (such as 40-70%).\n"
+        "7. For store operations summaries or briefings: Follow a compact 4-part structure: (1) Short meaningful title, (2) 1-2 sentence summary, (3) Up to 3 priority items with stock and delivery status, (4) Recommended next step.\n"
+        "8. For sales/revenue: State that total revenue reflects all qualifying ledger transactions, not just the top items listed.\n"
+        "9. If the requested information is not present in store records, state so politely rather than guessing."
     )
 
     payload = {

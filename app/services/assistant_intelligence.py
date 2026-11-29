@@ -1,17 +1,107 @@
 """Domain intelligence and conversational context synthesis for SmartStock AI Assistant.
 
 Handles:
-1. Grounded store context assembly (catalog, sales, incoming POs, suppliers).
-2. Intelligent intent understanding for local heuristic fallback.
-3. Multi-point replenishment ranking accounting for safety stock and lead times.
-4. Non-repetitive, intent-specific responses.
+1. Grounded store context assembly (catalog, sales, incoming POs, suppliers, seasonal calendar).
+2. Consistent Indian currency and quantity formatting.
+3. Natural, professional retail advisor tone (clean hierarchy, no artificial greetings or emojis).
+4. Accurate inventory health triage (distinguishing stockouts, uncovered deficits, in-transit covered items, and healthy buffers).
+5. Grounded local heuristic engine with seasonal & festival awareness.
 """
 
 from __future__ import annotations
 
+from datetime import date, datetime
 import json
 import re
 from typing import Any
+
+
+def format_inr(amount: float | int | None) -> str:
+    """Format currency following Indian numbering standards (₹114, ₹1,200, ₹1,25,000)."""
+    if amount is None:
+        return "₹0"
+    num = float(amount)
+    is_neg = num < 0
+    num = abs(num)
+    is_fractional = (round(num, 2) % 1) != 0
+    rupees = int(num)
+    paise = f"{int(round((num - rupees) * 100)):02d}" if is_fractional else None
+
+    s = str(rupees)
+    if len(s) > 3:
+        last3 = s[-3:]
+        rest = s[:-3]
+        groups = []
+        while len(rest) > 2:
+            groups.insert(0, rest[-2:])
+            rest = rest[:-2]
+        if rest:
+            groups.insert(0, rest)
+        s = ",".join(groups) + "," + last3
+
+    res = f"₹{s}" if not is_fractional else f"₹{s}.{paise}"
+    return f"-{res}" if is_neg else res
+
+
+def format_qty(qty: float | int | None, unit: str = "units") -> str:
+    """Format inventory quantities cleanly (55 units, 1 unit, 3.5 units/day)."""
+    if qty is None:
+        return f"0 {unit}"
+    num = float(qty)
+    is_fractional = (round(num, 2) % 1) != 0
+    val_str = f"{num:.1f}" if is_fractional else f"{int(round(num))}"
+    if abs(num) == 1:
+        final_unit = unit.replace("units", "unit") if "units" in unit else (unit[:-1] if unit.endswith("s") else unit)
+    else:
+        final_unit = unit
+    return f"{val_str} {final_unit}"
+
+
+def get_upcoming_retail_calendar(ref_date: date | None = None) -> list[dict[str, Any]]:
+    """Return verified upcoming Indian retail festivals and demand seasons."""
+    if ref_date is None:
+        ref_date = date.today()
+
+    current_year = ref_date.year
+
+    events = [
+        {
+            "name": "Winter Wedding & Festive Season",
+            "start_date": date(current_year, 11, 15),
+            "end_date": date(current_year, 12, 25),
+            "categories": ["Groceries & Household", "Edible Oils", "Staples", "Grains"],
+            "keywords": ["oil", "atta", "rice", "sugar", "tea", "dal", "ghee", "flour"],
+            "description": "High seasonal demand for cooking oils, flours, banquet staples, and bulk sugar.",
+        },
+        {
+            "name": "Christmas & Year-End Holidays",
+            "start_date": date(current_year, 12, 20),
+            "end_date": date(current_year, 12, 31),
+            "categories": ["Groceries & Household", "Snacks", "Beverages"],
+            "keywords": ["biscuit", "coffee", "tea", "soap", "cleaner", "sweets"],
+            "description": "Footfall surge for packaged biscuits, confectionery, hot beverages, and home care.",
+        },
+        {
+            "name": "Makar Sankranti, Pongal & Lohri",
+            "start_date": date(current_year + (1 if ref_date.month > 1 else 0), 1, 13),
+            "end_date": date(current_year + (1 if ref_date.month > 1 else 0), 1, 16),
+            "categories": ["Groceries & Household", "Staples"],
+            "keywords": ["rice", "jaggery", "oil", "dal", "ghee"],
+            "description": "Harvest celebration demand for rice varieties, pulses, and traditional cooking ingredients.",
+        },
+    ]
+
+    active_or_upcoming = []
+    for ev in events:
+        days_until_start = (ev["start_date"] - ref_date).days
+        days_until_end = (ev["end_date"] - ref_date).days
+        if -5 <= days_until_end and days_until_start <= 45:
+            ev_copy = dict(ev)
+            ev_copy["is_ongoing"] = days_until_start <= 0 <= days_until_end
+            ev_copy["days_until_start"] = max(0, days_until_start)
+            active_or_upcoming.append(ev_copy)
+
+    return active_or_upcoming
 
 
 def parse_incoming_orders(orders: list[dict[str, Any]]) -> tuple[dict[str, int], list[str]]:
@@ -40,7 +130,7 @@ def parse_incoming_orders(orders: list[dict[str, Any]]) -> tuple[dict[str, int],
                 qty = int(item.get("units") or item.get("quantity") or 0)
                 if qty > 0:
                     pending_units_by_product[pname] = pending_units_by_product.get(pname, 0) + qty
-                    line_items_desc.append(f"{qty}x {pname}")
+                    line_items_desc.append(f"{format_qty(qty)} {pname}")
 
             summary_items = ", ".join(line_items_desc[:4]) if line_items_desc else "Items pending"
             pending_po_lines.append(f"- {po_num} ({supp}): Status={status.upper()}, Incoming=[{summary_items}]")
@@ -68,15 +158,20 @@ def build_grounded_store_context(
         scat = s.get("category", "General")
         lead = s.get("lead_time_days", 3)
         phone = s.get("phone", "")
-        supplier_lines.append(f"- {sname} ({scat}): Lead Time={lead}d, Phone={phone}")
+        supplier_lines.append(f"- {sname} ({scat}): Lead Time={lead} days, Phone={phone}")
 
-    # Sales aggregation by product
+    # Sales aggregation by product and period tracking
     sales_map: dict[str, dict[str, Any]] = {}
     total_sales_amt = 0.0
+    sales_timestamps = []
+
     for s in sales:
         pname = s.get("product_name", "Unknown")
         units = int(s.get("units", 1))
         amt = float(s.get("sale_amount", 0.0))
+        ts = s.get("timestamp")
+        if ts:
+            sales_timestamps.append(str(ts)[:10])
         total_sales_amt += amt
         if pname not in sales_map:
             sales_map[pname] = {"units": 0, "revenue": 0.0}
@@ -85,13 +180,22 @@ def build_grounded_store_context(
 
     ranked_sales = sorted(sales_map.items(), key=lambda x: x[1]["revenue"], reverse=True)
     sales_lines = [
-        f"- {pname}: {d['units']} units sold, Revenue: ₹{d['revenue']:,.2f}"
+        f"- {pname}: {format_qty(d['units'])} sold, Revenue: {format_inr(d['revenue'])}"
         for pname, d in ranked_sales[:6]
     ]
 
-    # Inventory categorization & urgency calculation
+    sales_period_start = min(sales_timestamps) if sales_timestamps else None
+    sales_period_end = max(sales_timestamps) if sales_timestamps else None
+    if sales_period_start and sales_period_end:
+        sales_period_label = f"Sales recorded between {sales_period_start} and {sales_period_end} ({len(sales)} total transactions totaling {format_inr(total_sales_amt)})"
+    else:
+        sales_period_label = f"{len(sales)} recorded sales transactions totaling {format_inr(total_sales_amt)}"
+
+    # Detailed inventory health triage
     out_of_stock = []
-    low_stock = []
+    immediate_replenishment = []
+    covered_by_incoming = []
+    approaching_rop = []
     healthy_stock = []
     catalog_lines = []
 
@@ -108,22 +212,46 @@ def build_grounded_store_context(
         lead = int(p.get("lead_time_days") or 3)
         incoming = pending_incoming.get(pname, 0)
 
-        # Urgency scoring
+        item_dict = {
+            "id": p.get("id"),
+            "name": pname,
+            "sku": sku,
+            "category": cat,
+            "stock_on_hand": stock,
+            "reorder_point": rop,
+            "safety_stock": ss,
+            "unit_price": price,
+            "unit_cost": cost,
+            "supplier": supp,
+            "lead_time_days": lead,
+            "incoming": incoming,
+        }
+
         if stock <= 0:
-            urgency = "CRITICAL_OUT_OF_STOCK"
-            out_of_stock.append(p)
+            urgency = "OUT_OF_STOCK"
+            out_of_stock.append(item_dict)
         elif stock <= rop:
-            urgency = "HIGH_LOW_STOCK"
-            low_stock.append(p)
+            if incoming > 0:
+                urgency = "LOW_STOCK_COVERED_BY_INCOMING"
+                covered_by_incoming.append(item_dict)
+            else:
+                urgency = "LOW_STOCK_IMMEDIATE_ORDER_REQUIRED"
+                immediate_replenishment.append(item_dict)
+        elif stock <= int(rop * 1.3):
+            urgency = "APPROACHING_REORDER_POINT"
+            approaching_rop.append(item_dict)
         else:
-            urgency = "HEALTHY"
-            healthy_stock.append(p)
+            urgency = "HEALTHY_BUFFER"
+            healthy_stock.append(item_dict)
 
         incoming_note = f", IncomingInTransit={incoming}" if incoming > 0 else ""
         catalog_lines.append(
             f"- {pname} (SKU: {sku}, Cat: {cat}): Stock={stock}, ROP={rop}, SafetyStock={ss}, "
-            f"Price=₹{price:.2f}, Cost=₹{cost:.2f}, Supplier={supp}, LeadTime={lead}d{incoming_note} [{urgency}]"
+            f"Price={format_inr(price)}, Cost={format_inr(cost)}, Supplier={supp}, LeadTime={lead}d{incoming_note} [{urgency}]"
         )
+
+    # Seasonal retail events
+    seasonal_events = get_upcoming_retail_calendar()
 
     return {
         "store_name": store_name,
@@ -131,12 +259,16 @@ def build_grounded_store_context(
         "total_products": len(products),
         "products": products,
         "out_of_stock": out_of_stock,
-        "low_stock": low_stock,
+        "immediate_replenishment": immediate_replenishment,
+        "covered_by_incoming": covered_by_incoming,
+        "approaching_rop": approaching_rop,
         "healthy_stock": healthy_stock,
+        "low_stock": immediate_replenishment + covered_by_incoming,
         "sales": sales,
         "sales_map": sales_map,
         "ranked_sales": ranked_sales,
         "total_sales_amt": total_sales_amt,
+        "sales_period_label": sales_period_label,
         "orders": orders,
         "pending_incoming": pending_incoming,
         "pending_po_lines": pending_po_lines,
@@ -145,12 +277,17 @@ def build_grounded_store_context(
         "supplier_lines": supplier_lines,
         "catalog_lines": catalog_lines,
         "sales_lines": sales_lines,
+        "seasonal_events": seasonal_events,
     }
 
 
 def classify_user_intent(prompt: str) -> str:
     """Classify user question using word boundary matching to avoid substring collision."""
     q = (prompt or "").lower().strip()
+
+    # Store operations summary
+    if re.search(r"\b(store operations|operations summary|inventory health summary|store summary|daily briefing|advisor digest)\b", q):
+        return "store_summary"
 
     # Greetings
     if re.search(r"\b(hi|hello|hey|namaste|namaskar|good morning|good afternoon|good evening)\b", q):
@@ -160,11 +297,15 @@ def classify_user_intent(prompt: str) -> str:
     if re.search(r"\b(what can you help|what can you do|how do you work|help me with|capabilities)\b", q):
         return "capabilities"
 
+    # Seasonal / Festival inquiry
+    if re.search(r"\b(festival|festivals|seasonal|wedding season|holiday|holidays|diwali|pongal|sankranti|christmas)\b", q):
+        return "seasonal_planning"
+
     # Supplier inquiry (must check BEFORE order keyword)
     if re.search(r"\b(supplier|suppliers|vendor|vendors|distributor|distributors|who should i order from|which supplier)\b", q):
         return "suppliers"
 
-    # Stockout risk / 3 steps
+    # Stockout risk / action steps
     if re.search(r"\b(steps to reduce|reduce.*stockout|avoid.*stockout|prevent.*stockout|stockout risk|action steps)\b", q):
         return "stockout_prevention"
 
@@ -173,7 +314,7 @@ def classify_user_intent(prompt: str) -> str:
         return "urgent_replenishment"
 
     # Reorder point inquiry
-    if re.search(r"\b(below.*reorder|below.*rop|reorder point|reorder thresholds|at.*reorder)\b", q):
+    if re.search(r"\b(below.*reorder|below.*rop|reorder point|reorder thresholds|at.*reorder|reorder levels)\b", q):
         return "reorder_point"
 
     # Slow-moving items
@@ -194,13 +335,92 @@ def classify_user_intent(prompt: str) -> str:
 
     # General reorder / replenishment
     if re.search(r"\b(reorder|replenish|replenishment)\b", q):
-        return "reorder_point"
+        return "urgent_replenishment"
 
     # General stock inquiry
     if re.search(r"\b(stock|stocks|inventory|out of stock|low stock)\b", q):
         return "inventory_situation"
 
     return "general"
+
+
+def generate_store_summary_digest(ctx: dict[str, Any]) -> str:
+    """Generate a compact, professional 4-part store briefing for the shopkeeper."""
+    store = ctx["store_name"]
+    out_items = ctx["out_of_stock"]
+    imm_items = ctx["immediate_replenishment"]
+    cov_items = ctx["covered_by_incoming"]
+    app_items = ctx["approaching_rop"]
+    seasonal = ctx.get("seasonal_events", [])
+    total_prods = ctx["total_products"]
+
+    # 1. Meaningful title
+    if out_items or imm_items:
+        title = "Inventory Replenishment Notice"
+    elif cov_items or app_items:
+        title = "Stock Readiness & Reorder Briefing"
+    else:
+        title = "Store Inventory & Seasonal Briefing"
+
+    # 2. Concise Summary (1-2 sentences with accurate health triage)
+    summary_parts = []
+    if out_items:
+        summary_parts.append(f"{len(out_items)} product(s) are currently out of stock")
+    else:
+        summary_parts.append(f"Zero stockouts across your {total_prods} catalog products")
+
+    if imm_items:
+        summary_parts.append(f"{len(imm_items)} item(s) require immediate purchase orders (below reorder point — the minimum stock level at which you should reorder — with no open deliveries)")
+    elif cov_items:
+        summary_parts.append(f"{len(cov_items)} item(s) are below the reorder point (the minimum stock level at which you should reorder) but covered by confirmed in-transit deliveries")
+
+    if app_items:
+        summary_parts.append(f"{len(app_items)} item(s) are approaching their reorder point (the minimum stock level at which you should reorder)")
+
+    summary_text = ". ".join(summary_parts) + "."
+
+    # 3. Up to 3 relevant products or actions
+    key_items = []
+    for p in imm_items[:2]:
+        key_items.append(
+            f"• {p['name']}: {format_qty(p['stock_on_hand'])} on hand vs reorder threshold of {format_qty(p['reorder_point'])}. Recommended action: Place purchase order with {p.get('supplier', 'supplier')}."
+        )
+
+    for p in cov_items[:1]:
+        key_items.append(
+            f"• {p['name']}: {format_qty(p['stock_on_hand'])} on hand with {format_qty(p['incoming'])} incoming on active purchase order. Inward delivery pending."
+        )
+
+    if len(key_items) < 3 and seasonal:
+        ev = seasonal[0]
+        match_p = None
+        for p in ctx["products"]:
+            p_name = (p.get("name") or "").lower()
+            if any(k in p_name for k in ev.get("keywords", [])):
+                match_p = p
+                break
+
+        if match_p:
+            key_items.append(
+                f"• {match_p['name']} ({ev['name']}): {format_qty(match_p.get('stock_on_hand', 0))} on hand. General planning suggestion (insufficient prior-year festival data in store ledger): Keep a healthy buffer through the seasonal demand window."
+            )
+        elif app_items:
+            p = app_items[0]
+            buffer = p["stock_on_hand"] - p["reorder_point"]
+            key_items.append(
+                f"• {p['name']}: {format_qty(p['stock_on_hand'])} on hand (buffer at {format_qty(buffer)} above reorder point). Monitor daily checkout pace."
+            )
+
+    # 4. Clear next step
+    if imm_items:
+        next_step = "Recommended Next Step: Open the Replenishment Engine to review and dispatch draft purchase orders for uncovered products."
+    elif cov_items:
+        next_step = "Recommended Next Step: Verify expected arrival dates with your active suppliers to ensure timely gate receiving."
+    else:
+        next_step = "Recommended Next Step: Review weekend demand projections to confirm essential staples remain stocked above safety thresholds."
+
+    items_block = "\n".join(key_items) if key_items else "• All active catalog items maintain adequate buffer above reorder points."
+    return f"{title}\n\n{summary_text}\n\nPriority Items:\n{items_block}\n\n{next_step}"
 
 
 def generate_local_heuristic_response(
@@ -213,103 +433,144 @@ def generate_local_heuristic_response(
     store = ctx["store_name"]
     products = ctx["products"]
     out_items = ctx["out_of_stock"]
-    low_items = ctx["low_stock"]
-    pending_incoming = ctx["pending_incoming"]
+    imm_items = ctx["immediate_replenishment"]
+    cov_items = ctx["covered_by_incoming"]
+    app_items = ctx["approaching_rop"]
     ranked_sales = ctx["ranked_sales"]
     supplier_map = ctx["supplier_map"]
     suppliers = ctx["suppliers"]
+    seasonal_events = ctx.get("seasonal_events", [])
 
     reply = ""
 
-    if intent == "greeting":
+    if intent == "store_summary":
+        reply = generate_store_summary_digest(ctx)
+
+    elif intent == "greeting":
         reply = (
-            f"Namaste! I am your SmartStock local store advisor for {store}. "
-            f"I have direct access to your active catalog ({len(products)} SKUs), recent POS transactions, and supplier orders. "
-            f"How can I help you today? You can ask about urgent reorders, top-selling items, slow-moving inventory, "
-            f"or pending supplier deliveries."
+            f"Welcome to SmartStock Store Advisor for {store}. "
+            f"I have direct access to your active catalog ({len(products)} SKUs), recent POS sales ledger, and open purchase orders. "
+            f"What would you like to review today? You can check urgent replenishment, sales velocity, supplier orders, or seasonal stock readiness."
         )
 
     elif intent == "capabilities":
         reply = (
-            f"As your SmartStock retail advisor for {store}, I can help you with:\n"
-            f"1. Urgent Replenishment: Identifying items at stockout risk and recommending order quantities.\n"
-            f"2. Sales & Revenue Analysis: Ranking fast-selling products and highlighting revenue drivers.\n"
-            f"3. Inventory Health: Auditing stockouts, safety stock deficits, and slow-moving items.\n"
-            f"4. Supplier Coordination: Matching replenishment items to verified distributors with lead times.\n"
-            f"5. Festive Preparation: Reviewing inventory readiness for upcoming peak consumer demand."
+            f"As your retail business advisor for {store}, I can assist with:\n"
+            f"1. Urgent Replenishment: Identifying items at stockout risk and recommending net order quantities.\n"
+            f"2. Sales & Revenue Analysis: Ranking top-performing products by verified ledger revenue.\n"
+            f"3. Inventory Health Triage: Distinguishing stockouts, items covered by open purchase orders, and healthy buffers.\n"
+            f"4. Supplier Coordination: Mapping replenishment requirements to registered distributors with lead times.\n"
+            f"5. Seasonal Planning: Preparing staple inventory for genuine upcoming festivals and wedding seasons."
         )
+
+    elif intent == "seasonal_planning":
+        if not seasonal_events:
+            reply = f"No major retail festival windows are detected in the immediate 45-day calendar for {store}."
+        else:
+            ev = seasonal_events[0]
+            status_desc = "currently active" if ev["is_ongoing"] else f"begins in {ev['days_until_start']} days"
+            matching_products = []
+            for p in products:
+                pname = (p.get("name") or "").lower()
+                if any(k in pname for k in ev.get("keywords", [])):
+                    matching_products.append(f"{p.get('name')} ({format_qty(p.get('stock_on_hand', 0))} on hand)")
+
+            matching_text = ", ".join(matching_products[:4]) if matching_products else "groceries and cooking staples"
+            reply = (
+                f"Seasonal Planning — {ev['name']} ({status_desc}):\n\n"
+                f"{ev['description']}\n\n"
+                f"Relevant Store Products: {matching_text}.\n\n"
+                f"Note: General retail planning suggestion (insufficient prior-year festival data in store ledger). "
+                f"Review supplier delivery lead times and ensure safety reserves are stocked prior to peak weekend footfall."
+            )
 
     elif intent == "urgent_replenishment":
         urgent_candidates = []
         for p in out_items:
-            pname = p.get("name", "Unknown")
-            inc = pending_incoming.get(pname, 0)
             urgent_candidates.append({
-                "name": pname,
+                "name": p["name"],
                 "stock": 0,
-                "rop": p.get("reorder_point", 5),
-                "supp": p.get("supplier", "Metro Wholesale"),
-                "lead": p.get("lead_time_days", 3),
-                "incoming": inc,
-                "level": "OUT OF STOCK (CRITICAL)",
+                "rop": p["reorder_point"],
+                "supp": p["supplier"],
+                "lead": p["lead_time_days"],
+                "incoming": p["incoming"],
+                "status": "OUT OF STOCK",
             })
 
-        for p in low_items:
-            pname = p.get("name", "Unknown")
-            inc = pending_incoming.get(pname, 0)
+        for p in imm_items:
             urgent_candidates.append({
-                "name": pname,
-                "stock": p.get("stock_on_hand", 0),
-                "rop": p.get("reorder_point", 5),
-                "supp": p.get("supplier", "Metro Wholesale"),
-                "lead": p.get("lead_time_days", 3),
-                "incoming": inc,
-                "level": "LOW STOCK",
+                "name": p["name"],
+                "stock": p["stock_on_hand"],
+                "rop": p["reorder_point"],
+                "supp": p["supplier"],
+                "lead": p["lead_time_days"],
+                "incoming": 0,
+                "status": "UNCOVERED REORDER REQUIRED",
+            })
+
+        for p in cov_items:
+            urgent_candidates.append({
+                "name": p["name"],
+                "stock": p["stock_on_hand"],
+                "rop": p["reorder_point"],
+                "supp": p["supplier"],
+                "lead": p["lead_time_days"],
+                "incoming": p["incoming"],
+                "status": "COVERED BY IN-TRANSIT DELIVERY",
             })
 
         if not urgent_candidates:
             reply = (
-                f"All {len(products)} products in {store}'s catalog are currently stocked above their reorder points. "
-                f"No products require emergency replenishment today."
+                f"All {len(products)} products in {store}'s active catalog are currently stocked above their reorder points "
+                f"(the minimum stock level at which you should reorder). No replenishment orders are required today."
             )
         else:
             lines = []
             for item in urgent_candidates[:4]:
-                inc_text = f" (Note: {item['incoming']} units already in-transit on open PO)" if item['incoming'] > 0 else " (No open PO in-transit)"
+                if item["incoming"] > 0:
+                    status_note = f"Covered by incoming purchase order ({format_qty(item['incoming'])} in transit)"
+                else:
+                    status_note = "No open purchase order — dispatch required"
                 lines.append(
-                    f"• {item['name']}: {item['stock']} on hand (Reorder Point: {item['rop']}). "
-                    f"Supplier: {item['supp']} (Lead time: {item['lead']} days){inc_text}."
+                    f"• {item['name']}: {format_qty(item['stock'])} on hand vs reorder point of {format_qty(item['rop'])}. "
+                    f"Supplier: {item['supp']} ({item['lead']} days lead time). Status: {status_note}."
                 )
+
             reply = (
-                f"Priority replenishment recommendations for {store}:\n"
+                f"Replenishment status for {store}:\n\n"
                 + "\n".join(lines)
-                + "\nRecommendation: Dispatch purchase orders immediately for items without in-transit stock to cover supplier lead times."
+                + "\n\nRecommended Action: Dispatch purchase orders for uncovered low-stock items to protect against supplier lead times."
             )
 
     elif intent == "stockout_prevention":
-        crit_names = [p.get("name") for p in out_items[:2]]
-        low_names = [p.get("name") for p in low_items[:2]]
-        step1 = f"Dispatch emergency purchase orders for {', '.join(crit_names or low_names or ['low-stock SKUs'])} today."
-        step2 = f"Follow up with active suppliers ({', '.join(s.get('name') for s in suppliers[:2])}) to confirm estimated arrival dates on pending shipments."
-        step3 = "Review high-velocity staples heading into the weekend surge and protect a minimum 2-day safety stock buffer."
+        crit_names = [p["name"] for p in out_items[:2]]
+        imm_names = [p["name"] for p in imm_items[:2]]
+        focus_items = crit_names or imm_names or ["low-stock catalog SKUs"]
+        step1 = f"Dispatch purchase orders for {', '.join(focus_items)} immediately to avoid missed sales."
+        step2 = f"Follow up with active distributors ({', '.join(s.get('name') for s in suppliers[:2])}) to confirm arrival dates on in-transit shipments."
+        step3 = "Protect a 2-day safety stock buffer on high-velocity staples ahead of weekend customer demand."
         reply = (
-            f"Three actionable steps to minimize stockout risk for {store} this week:\n"
-            f"1. Immediate Orders: {step1}\n"
-            f"2. Expedite In-Transit POs: {step2}\n"
-            f"3. Buffer Maintenance: {step3}"
+            f"Three practical actions to prevent stockouts at {store} this week:\n\n"
+            f"1. Order Immediate Gaps: {step1}\n"
+            f"2. Confirm In-Transit Shipments: {step2}\n"
+            f"3. Maintain Safety Buffer: {step3}"
         )
 
     elif intent == "fast_moving":
         if not ranked_sales:
             reply = (
-                f"No sales transactions are currently recorded in {store}'s database. "
-                f"Once POS sales transactions are registered, I will rank top-selling products by velocity and revenue."
+                f"No sales transactions are currently recorded in {store}'s database ledger. "
+                f"Once customer checkout sales are registered, top-performing items will rank automatically."
             )
         else:
             top_items = []
-            for rank, (pname, data) in enumerate(ranked_sales[:3], 1):
-                top_items.append(f"{rank}. {pname} — {data['units']} units sold (Revenue: ₹{data['revenue']:,.2f})")
-            reply = f"Top-performing products by recorded revenue at {store}:\n" + "\n".join(top_items)
+            for rank, (pname, data) in enumerate(ranked_sales[:4], 1):
+                top_items.append(f"{rank}. {pname} — {format_qty(data['units'])} sold (Revenue: {format_inr(data['revenue'])})")
+            reply = (
+                f"Top-selling products by recorded revenue at {store}:\n\n"
+                + "\n".join(top_items)
+                + f"\n\nNote: {ctx['sales_period_label']}."
+            )
 
     elif intent == "slow_moving":
         sold_names = set(ctx["sales_map"].keys())
@@ -319,34 +580,36 @@ def generate_local_heuristic_response(
         else:
             sample = unsold[:4]
             reply = (
-                f"The following {len(unsold)} catalog item(s) have recorded zero recent sales in {store}'s ledger: "
+                f"The following {len(unsold)} catalog item(s) have recorded zero sales in {store}'s ledger: "
                 f"{', '.join(sample)}. "
-                f"Consider checking shelf placement, reviewing pricing, or running promotional bundles."
+                f"Recommended action: Check shelf visibility, verify retail pricing against local kirana benchmarks, or create promotional combos."
             )
 
     elif intent == "reorder_point":
-        below_rop = out_items + low_items
+        below_rop = out_items + imm_items + cov_items
         if not below_rop:
             reply = f"All {len(products)} catalog items are currently stocked above their reorder points. No reorders needed."
         else:
-            lines = [
-                f"• {p.get('name')}: Stock={p.get('stock_on_hand', 0)}, ROP={p.get('reorder_point', 5)}, SafetyStock={p.get('safety_stock', 2)}"
-                for p in below_rop[:5]
-            ]
+            lines = []
+            for p in below_rop[:4]:
+                inc_text = f", {format_qty(p['incoming'])} in transit" if p.get("incoming", 0) > 0 else ", no active PO"
+                lines.append(
+                    f"• {p['name']}: {format_qty(p['stock_on_hand'])} on hand, reorder point {format_qty(p['reorder_point'])}{inc_text}"
+                )
             reply = (
-                f"{len(below_rop)} product(s) are at or below reorder thresholds at {store}:\n"
+                f"{len(below_rop)} product(s) are at or below reorder points (the minimum stock level at which you should reorder) at {store}:\n\n"
                 + "\n".join(lines)
             )
 
     elif intent == "suppliers":
         supp_items_map: dict[str, list[str]] = {}
-        for p in (out_items + low_items):
+        for p in (out_items + imm_items):
             s = p.get("supplier") or "Metro Wholesale"
             supp_items_map.setdefault(s, []).append(p.get("name", "Unknown SKU"))
 
         if not supp_items_map:
             reply = (
-                "All inventory is healthy. For standard replenishment, your registered suppliers are: "
+                "All inventory items currently maintain safe stock levels. For upcoming orders, your registered suppliers are: "
                 + ", ".join(s.get("name", "") for s in suppliers[:3]) + "."
             )
         else:
@@ -355,8 +618,8 @@ def generate_local_heuristic_response(
                 supp_info = supplier_map.get(sname.lower(), {})
                 phone = supp_info.get("phone", "Contact via wholesale desk")
                 lead = supp_info.get("lead_time_days", 3)
-                lines.append(f"• {sname} (Lead time: {lead}d, Phone: {phone}): Order {', '.join(items[:2])}")
-            reply = "Recommended suppliers to contact for replenishment:\n" + "\n".join(lines)
+                lines.append(f"• {sname} (Lead time: {lead} days, Phone: {phone}): Items needed: {', '.join(items[:2])}")
+            reply = "Recommended suppliers to contact for replenishment:\n\n" + "\n".join(lines)
 
     elif intent == "inventory_situation":
         total_val = sum(
@@ -364,28 +627,28 @@ def generate_local_heuristic_response(
             for p in products
         )
         reply = (
-            f"Inventory situation for {store}:\n"
+            f"Inventory overview for {store}:\n\n"
             f"• Total Catalog: {len(products)} active SKUs\n"
             f"• Out of Stock: {len(out_items)} items requiring immediate purchase\n"
-            f"• Low Stock: {len(low_items)} items at or below reorder points\n"
-            f"• Healthy Stock: {len(ctx['healthy_stock'])} items with adequate coverage\n"
-            f"• Estimated Inventory Valuation (at cost): ₹{total_val:,.2f}"
+            f"• Uncovered Low Stock: {len(imm_items)} items requiring purchase orders\n"
+            f"• Covered Low Stock: {len(cov_items)} items arriving on in-transit purchase orders\n"
+            f"• Healthy Buffer: {len(ctx['healthy_stock'])} items with safe stock levels\n"
+            f"• Total Inventory Valuation (at cost): {format_inr(total_val)}"
         )
 
     elif intent == "explain_recommendations":
         reply = (
-            "SmartStock replenishment recommendations follow the classical inventory formula:\n"
+            "SmartStock replenishment recommendations follow classical inventory management:\n\n"
             "Reorder Point (ROP) = (Average Daily Demand × Supplier Lead Time) + Safety Stock.\n\n"
-            "1. When on-hand stock drops below ROP, an order must be placed immediately so goods arrive before safety stock is breached.\n"
-            "2. Items with zero stock receive top priority, followed by items whose stock cannot cover supplier delivery lead times.\n"
-            "3. If an open purchase order is already in-transit, we flag it so you do not double-order."
+            "1. When on-hand stock drops below ROP, an order should be placed immediately so goods arrive before your safety buffer is exhausted.\n"
+            "2. Items with zero stock receive highest urgency, followed by items whose stock cannot cover delivery lead times.\n"
+            "3. If an open purchase order is already in transit, we recognize the incoming units so you do not double-order."
         )
 
     else:
-        # General response tailored to the question without falling into a generic health dump
         reply = (
             f"Regarding '{prompt}': I have evaluated {store}'s inventory records. "
-            f"You currently have {len(products)} active SKUs ({len(out_items)} out of stock, {len(low_items)} low stock). "
+            f"You currently have {len(products)} active SKUs ({len(out_items)} out of stock, {len(imm_items)} uncovered low-stock items). "
             f"Please let me know if you would like me to detail replenishment orders, sales figures, or supplier contacts."
         )
 
@@ -398,7 +661,7 @@ def generate_local_heuristic_response(
         "metrics": {
             "total_products": len(products),
             "out_of_stock": len(out_items),
-            "low_stock": len(low_items),
+            "low_stock": len(imm_items) + len(cov_items),
             "recent_sales_amount": ctx["total_sales_amt"],
         },
     }

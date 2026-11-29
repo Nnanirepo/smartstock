@@ -52,7 +52,7 @@
     })();
   </script>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-  <script src="../smartstock-bridge.js?v=2.1"></script>
+  <script src="../smartstock-bridge.js?v=2.2"></script>
   <script src="../editorial-shell.js"></script>
 </head>
 <body class="min-h-screen antialiased">
@@ -153,7 +153,7 @@
       {
         role: 'assistant',
         source: 'system_greeting',
-        text: 'Namaste! I am grounded in your active store catalog, POS sales, and purchase orders. Select a quick prompt on the left or type any inventory question below.'
+        text: 'Welcome to SmartStock Store Advisor. I have direct access to your active store catalog, POS sales ledger, and supplier orders. Select a quick prompt on the left or type any inventory question below.'
       }
     ];
 
@@ -165,7 +165,7 @@
         thread.push({
           role: 'assistant',
           source: 'system_greeting',
-          text: 'Namaste! I am grounded in your active store catalog, POS sales, and purchase orders. Select a quick prompt on the left or type any inventory question below.'
+          text: 'Welcome to SmartStock Store Advisor. I have direct access to your active store catalog, POS sales ledger, and supplier orders. Select a quick prompt on the left or type any inventory question below.'
         });
       }
     }

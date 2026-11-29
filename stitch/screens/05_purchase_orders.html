@@ -52,7 +52,7 @@
     })();
   </script>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-  <script src="../smartstock-bridge.js?v=2.1"></script>
+  <script src="../smartstock-bridge.js?v=2.2"></script>
   <script src="../editorial-shell.js"></script>
 </head>
 <body class="min-h-screen antialiased">
@@ -86,7 +86,7 @@
           <div class="ed-sheet p-4">
             <span class="ed-kicker block mb-1">Open Pipeline</span>
             <p id="po-stat-open" class="font-editorial text-2xl sm:text-3xl font-semibold" style="color:var(--text-primary);">0</p>
-            <p id="po-stat-open-amt" class="text-xs font-tabular mt-0.5" style="color:var(--text-secondary);">₹0.00 committed</p>
+            <p id="po-stat-open-amt" class="text-xs font-tabular mt-0.5" style="color:var(--text-secondary);">₹0 committed</p>
           </div>
           <div class="ed-sheet p-4">
             <span class="ed-kicker block mb-1">In Transit</span>
@@ -246,7 +246,7 @@
       ledgerEl.innerHTML = filtered.map(function(po) {
         const st = po.status || 'ordered';
         const poIdAttr = SmartStock.escapeJsAttr(po.id);
-        const dt = po.created_at ? new Date(po.created_at).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' }) : 'Recent';
+        const dt = po.created_at ? SmartStock.formatDate(po.created_at, true) : 'Recent';
         const amt = Number(po.total_amount ?? po.total_cost) || 0;
         const badgeClass = st === 'completed'
           ? 'ed-badge-success'

@@ -59,7 +59,7 @@
     })();
   </script>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-  <script src="../smartstock-bridge.js?v=2.1"></script>
+  <script src="../smartstock-bridge.js?v=2.2"></script>
   <script src="../editorial-shell.js"></script>
 </head>
 <body class="min-h-screen antialiased">
@@ -274,12 +274,12 @@
         <div class="ed-well p-3 space-y-2">
           <div class="flex justify-between text-xs">
             <span>On-Hand Buffer</span>
-            <strong class="font-tabular" style="color:var(--text-primary);">${stock} / Target ${Math.max(rop * 2, 10)} units</strong>
+            <strong class="font-tabular" style="color:var(--text-primary);">${SmartStock.formatQty(stock)} / Target ${SmartStock.formatQty(Math.max(rop * 2, 10))}</strong>
           </div>
           <div class="w-full h-2 rounded-full overflow-hidden" style="background:var(--border-hairline);">
             <div style="width:${fillRatio}%; height:100%; background:${barColor}; border-radius:999px;"></div>
           </div>
-          <p class="text-[11px]" style="color:var(--text-secondary);">Reorder Point: <strong class="font-tabular">${rop} units</strong></p>
+          <p class="text-[11px]" style="color:var(--text-secondary);">Reorder Point: <strong class="font-tabular">${SmartStock.formatQty(rop)}</strong></p>
         </div>
 
         <div class="grid grid-cols-2 gap-2.5">
@@ -290,14 +290,14 @@
           </div>
           <div class="ed-well p-2.5">
             <span class="block text-[10px] uppercase tracking-wider">Gross Margin / Asset</span>
-            <strong class="font-tabular text-sm" style="color:var(--accent-primary);">${marginPct}%</strong>
+            <strong class="font-tabular text-sm" style="color:var(--accent-primary);">${SmartStock.formatPercent(marginPct)}</strong>
             <span class="block font-tabular text-[11px]">Val: ${SmartStock.formatINR(val)}</span>
           </div>
         </div>
 
         <div class="tech-only ed-well p-2.5 font-tabular text-[11px] space-y-1">
           <div>XYZ / Class: <strong>${e(p.xyz_class || 'Y')}</strong> • Lead Time Proxy: <strong>4d</strong></div>
-          <div>ROP Gap: <strong>${stock - rop} units</strong></div>
+          <div>ROP Gap: <strong>${SmartStock.formatQty(stock - rop)}</strong></div>
         </div>
 
         <div class="grid grid-cols-2 gap-2 pt-1">

@@ -52,7 +52,7 @@
     })();
   </script>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-  <script src="../smartstock-bridge.js?v=2.1"></script>
+  <script src="../smartstock-bridge.js?v=2.2"></script>
   <script src="../editorial-shell.js"></script>
 </head>
 <body class="min-h-screen antialiased">
@@ -141,7 +141,7 @@
        style="background:var(--bg-surface);">
     <div>
       <span id="replenish-selected-count" class="text-xs block" style="color:var(--text-secondary);">0 items selected</span>
-      <span id="replenish-total-amount" class="text-base font-bold font-tabular" style="color:var(--accent-primary);">₹0.00</span>
+      <span id="replenish-total-amount" class="text-base font-bold font-tabular" style="color:var(--accent-primary);">₹0</span>
     </div>
     <button id="replenish-order-btn" type="button" onclick="SmartStock.createPOFromReplenishment()" class="ed-btn-primary h-10 px-5 text-xs">
       <span class="material-symbols-outlined text-[18px]">shopping_cart_checkout</span>

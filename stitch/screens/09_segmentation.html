@@ -52,7 +52,7 @@
     })();
   </script>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-  <script src="../smartstock-bridge.js?v=2.1"></script>
+  <script src="../smartstock-bridge.js?v=2.2"></script>
   <script src="../editorial-shell.js"></script>
 </head>
 <body class="min-h-screen antialiased">
@@ -477,14 +477,14 @@
                   <div class="text-[10px] font-tabular mt-0.5 flex items-center gap-1.5" style="color:var(--text-secondary);">
                     <span>${SmartStock.escapeHtml(s.sku || '')}</span>
                     <span>•</span>
-                    <span>${s.stock_on_hand ?? 0} in stock</span>
+                    <span>${SmartStock.formatQty(s.stock_on_hand ?? 0)} in stock</span>
                     ${!hasHist ? '<span class="ed-badge ed-badge-neutral text-[9px] py-0 px-1">Insufficient History</span>' : ''}
                   </div>
                 </td>
                 <td class="py-2.5 pr-3" style="color:var(--text-secondary);">${SmartStock.escapeHtml(s.category || 'Retail Store')}</td>
                 <td class="py-2.5 pr-3 font-tabular font-bold" style="color:var(--accent-primary);">${SmartStock.escapeHtml(seg)}</td>
                 <td class="py-2.5 pr-3 font-tabular" style="color:var(--text-secondary);">C${Number(s.cluster ?? 0)}</td>
-                <td class="py-2.5 pr-3 text-right font-tabular">${Number(s.mean_daily ?? 0).toFixed(1)} u/d</td>
+                <td class="py-2.5 pr-3 text-right font-tabular">${SmartStock.formatQty(s.mean_daily ?? 0, 'units/day')}</td>
                 <td class="py-2.5 pr-3 text-right font-tabular tech-only">${Number(s.cv ?? 0).toFixed(2)}</td>
                 <td class="py-2.5 text-right"><span class="ed-badge ${tierCls}">${SmartStock.escapeHtml(tier)}</span></td>
               </tr>
@@ -496,7 +496,7 @@
                 <td class="py-2.5 pr-3 font-tabular text-[11px]" style="color:var(--text-secondary);">Benchmark /skus Registry</td>
                 <td class="py-2.5 pr-3 font-tabular font-bold" style="color:var(--accent-primary);">${SmartStock.escapeHtml(seg)}</td>
                 <td class="py-2.5 pr-3 font-tabular" style="color:var(--text-secondary);">C${Number(s.cluster ?? 0)}</td>
-                <td class="py-2.5 pr-3 text-right font-tabular">${Number(s.mean_daily ?? s.mean_sales ?? 0).toFixed(1)} u/d</td>
+                <td class="py-2.5 pr-3 text-right font-tabular">${SmartStock.formatQty(s.mean_daily ?? s.mean_sales ?? 0, 'units/day')}</td>
                 <td class="py-2.5 pr-3 text-right font-tabular tech-only">${Number(s.cv ?? 0).toFixed(2)}</td>
                 <td class="py-2.5 text-right"><span class="ed-badge ${tierCls}">${SmartStock.escapeHtml(tier)}</span></td>
               </tr>
