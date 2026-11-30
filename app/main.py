@@ -947,12 +947,16 @@ def bulk_import_products(
                 errors.append(f"Row {idx + 1}: Name cannot be empty")
                 continue
             prod_id = p.id or str(uuid.uuid4())
-            if p.id:
+            sku = (p.sku or f"SKU-{str(uuid.uuid4())[:6].upper()}").strip().upper()
+            cursor.execute("SELECT id, user_email FROM app_products WHERE user_email = ? AND UPPER(sku) = ?", (clean_email, sku))
+            sku_owner = cursor.fetchone()
+            if sku_owner:
+                prod_id = sku_owner["id"]
+            elif p.id:
                 cursor.execute("SELECT user_email FROM app_products WHERE id = ?", (prod_id,))
                 owner_row = cursor.fetchone()
                 if owner_row and owner_row["user_email"] != clean_email:
                     prod_id = str(uuid.uuid4())
-            sku = p.sku or f"SKU-{str(uuid.uuid4())[:6].upper()}"
             stock = max(0, p.stock_on_hand)
             rop = p.reorder_point if p.reorder_point is not None else 5
             status_str = "out_of_stock" if stock <= 0 else ("low_stock" if stock <= rop else "active")
@@ -2205,4 +2209,325 @@ def ai_assistant_endpoint(
 
     # All models failed -> activate local heuristic engine
     return generate_local_heuristic_response(user_prompt, ctx, fallback_reason=last_failure_reason)
+
+
+# ==============================================================================
+# INTELLIGENT BUSINESS DATA IMPORT, ANOMALY SURVEILLANCE & EXPORT CENTER
+# ==============================================================================
+
+from fastapi.responses import Response
+import csv
+import io
+from app.services.import_engine import (
+    CANONICAL_FIELDS,
+    analyze_file_structure,
+    commit_import_records,
+    rollback_import_batch,
+    scan_user_anomalies,
+    validate_and_reconcile_datasets,
+)
+
+
+class ImportAnalyzeRequest(BaseModel):
+    file_name: str = ""
+    headers: list[str]
+    sample_rows: list[Any] = Field(default_factory=list)
+
+
+class ImportDatasetPayload(BaseModel):
+    file_name: str = ""
+    sheet_name: str = ""
+    entity_type: str = "products"
+    mappings: dict[str, str] = Field(default_factory=dict)
+    rows: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class ImportValidateRequest(BaseModel):
+    mode: Literal["initial_migration", "add_new", "update_existing"] = "initial_migration"
+    datasets: list[ImportDatasetPayload]
+
+
+class ImportCommitRequest(BaseModel):
+    mode: Literal["initial_migration", "add_new", "update_existing"] = "initial_migration"
+    file_names: list[str] = Field(default_factory=list)
+    validation_counts: dict[str, int] = Field(default_factory=dict)
+    records: list[dict[str, Any]]
+
+
+@app.post("/api/v1/user/import/analyze")
+def analyze_import_file(
+    req: ImportAnalyzeRequest,
+    current_user: dict[str, Any] = Depends(get_current_user),
+):
+    """Analyze uploaded CSV/XLSX headers and suggest SmartStock column mappings."""
+    result = analyze_file_structure(req.headers, req.sample_rows, req.file_name)
+    result["canonical_fields"] = CANONICAL_FIELDS
+    return result
+
+
+@app.post("/api/v1/user/import/validate")
+def validate_import_data(
+    req: ImportValidateRequest,
+    current_user: dict[str, Any] = Depends(get_current_user),
+    db: sqlite3.Connection = Depends(get_db),
+):
+    """Validate and reconcile multi-file business records before committing."""
+    clean_email = current_user["email"]
+    datasets = [d.model_dump() for d in req.datasets]
+    return validate_and_reconcile_datasets(datasets, req.mode, clean_email, db)
+
+
+@app.post("/api/v1/user/import/commit")
+def commit_import_data(
+    req: ImportCommitRequest,
+    current_user: dict[str, Any] = Depends(get_current_user),
+    db: sqlite3.Connection = Depends(get_write_db),
+):
+    """Atomically commit validated migration records and initialize AI intelligence."""
+    clean_email = current_user["email"]
+    try:
+        return commit_import_records(
+            req.records,
+            req.mode,
+            req.file_names,
+            req.validation_counts,
+            clean_email,
+            db,
+        )
+    except Exception as exc:
+        logger.error("Import commit failed for %s: %s", clean_email, exc)
+        raise HTTPException(status_code=500, detail="Import commit failed due to a database error.")
+
+
+@app.post("/api/v1/user/import/{batch_id}/rollback")
+def rollback_import(
+    batch_id: str,
+    current_user: dict[str, Any] = Depends(get_current_user),
+    db: sqlite3.Connection = Depends(get_write_db),
+):
+    """Safely roll back an import batch for the authenticated merchant."""
+    clean_email = current_user["email"]
+    try:
+        return rollback_import_batch(batch_id, clean_email, db)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except Exception as exc:
+        logger.error("Rollback failed for %s (batch %s): %s", clean_email, batch_id, exc)
+        raise HTTPException(status_code=500, detail="Rollback failed due to a database error.")
+
+
+@app.get("/api/v1/user/import/batches")
+def list_import_batches(
+    current_user: dict[str, Any] = Depends(get_current_user),
+    db: sqlite3.Connection = Depends(get_db),
+):
+    """List migration and import audit logs for the authenticated merchant."""
+    clean_email = current_user["email"]
+    cursor = db.cursor()
+    cursor.execute(
+        "SELECT * FROM app_import_batches WHERE user_email = ? ORDER BY created_at DESC LIMIT 50",
+        (clean_email,),
+    )
+    rows = []
+    for r in cursor.fetchall():
+        d = dict(r)
+        try:
+            d["file_names"] = json.loads(d.pop("file_names_json", "[]"))
+        except Exception:
+            d["file_names"] = []
+        try:
+            d["summary"] = json.loads(d.pop("summary_json", "{}"))
+        except Exception:
+            d["summary"] = {}
+        rows.append(d)
+    return rows
+
+
+@app.get("/api/v1/user/anomalies")
+def get_user_anomalies(
+    refresh: bool = Query(False),
+    current_user: dict[str, Any] = Depends(get_current_user),
+    db: sqlite3.Connection = Depends(get_write_db),
+):
+    """Return persisted anomalies for the authenticated store."""
+    clean_email = current_user["email"]
+    if refresh:
+        rows = scan_user_anomalies(clean_email, db)
+        return {"anomalies": rows, "count": len(rows)}
+    cursor = db.cursor()
+    cursor.execute(
+        "SELECT * FROM app_anomalies WHERE user_email = ? ORDER BY date DESC, ABS(z_score) DESC LIMIT 200",
+        (clean_email,),
+    )
+    rows = [dict(r) for r in cursor.fetchall()]
+    return {"anomalies": rows, "count": len(rows)}
+
+
+@app.post("/api/v1/user/anomalies/scan")
+def trigger_user_anomaly_scan(
+    current_user: dict[str, Any] = Depends(get_current_user),
+    db: sqlite3.Connection = Depends(get_write_db),
+):
+    """Re-scan genuine store sales history and persist detected anomalies."""
+    clean_email = current_user["email"]
+    rows = scan_user_anomalies(clean_email, db)
+    return {"status": "ok", "count": len(rows), "anomalies": rows}
+
+
+@app.get("/api/v1/user/export/{dataset}")
+def export_user_data(
+    dataset: Literal[
+        "products", "inventory", "sales", "purchases", "suppliers",
+        "customers", "movements", "anomalies", "forecasts", "backup"
+    ],
+    format: Literal["csv", "json"] = Query("csv"),
+    start_date: str | None = Query(None),
+    end_date: str | None = Query(None),
+    sku: str | None = Query(None),
+    category: str | None = Query(None),
+    supplier: str | None = Query(None),
+    current_user: dict[str, Any] = Depends(get_current_user),
+    db: sqlite3.Connection = Depends(get_db),
+):
+    """Export complete tenant-isolated business datasets in CSV or JSON without pagination clipping."""
+    clean_email = current_user["email"]
+    cursor = db.cursor()
+
+    def fetch_products() -> list[dict[str, Any]]:
+        q = "SELECT id, sku, name, barcode, brand, category_name, unit_of_measurement, unit_price, unit_cost, tax_pct, stock_on_hand, reorder_point, safety_stock, lead_time_days, supplier, status, created_at FROM app_products WHERE user_email = ?"
+        params: list[Any] = [clean_email]
+        if sku:
+            q += " AND UPPER(sku) = ?"
+            params.append(sku.strip().upper())
+        if category:
+            q += " AND LOWER(category_name) = ?"
+            params.append(category.strip().lower())
+        if supplier:
+            q += " AND LOWER(supplier) = ?"
+            params.append(supplier.strip().lower())
+        q += " ORDER BY name ASC"
+        cursor.execute(q, params)
+        return [dict(r) for r in cursor.fetchall()]
+
+    def fetch_sales() -> list[dict[str, Any]]:
+        q = "SELECT s.id, s.invoice_number, p.sku, s.product_id, s.product_name, s.units, s.sale_amount, s.unit_cost, s.discount, s.tax, s.payment_method, s.sales_channel, s.return_status, s.timestamp FROM app_sales s LEFT JOIN app_products p ON s.product_id = p.id AND p.user_email = s.user_email WHERE s.user_email = ?"
+        params: list[Any] = [clean_email]
+        if start_date:
+            q += " AND s.timestamp >= ?"
+            params.append(start_date)
+        if end_date:
+            q += " AND s.timestamp <= ?"
+            params.append(end_date + "T23:59:59" if len(end_date) == 10 else end_date)
+        if sku:
+            q += " AND UPPER(COALESCE(p.sku, '')) = ?"
+            params.append(sku.strip().upper())
+        q += " ORDER BY s.timestamp DESC"
+        cursor.execute(q, params)
+        return [dict(r) for r in cursor.fetchall()]
+
+    def fetch_purchases() -> list[dict[str, Any]]:
+        q = "SELECT id, po_number, supplier, status, total_amount, items_json, created_at, inwarded_at FROM app_purchase_orders WHERE user_email = ?"
+        params: list[Any] = [clean_email]
+        if start_date:
+            q += " AND created_at >= ?"
+            params.append(start_date)
+        if end_date:
+            q += " AND created_at <= ?"
+            params.append(end_date + "T23:59:59" if len(end_date) == 10 else end_date)
+        if supplier:
+            q += " AND LOWER(supplier) = ?"
+            params.append(supplier.strip().lower())
+        q += " ORDER BY created_at DESC"
+        cursor.execute(q, params)
+        return [dict(r) for r in cursor.fetchall()]
+
+    def fetch_table(sql: str) -> list[dict[str, Any]]:
+        cursor.execute(sql, (clean_email,))
+        return [dict(r) for r in cursor.fetchall()]
+
+    if dataset == "backup":
+        backup_payload = {
+            "manifest": {
+                "app": "SmartStock",
+                "exported_at": datetime.now(timezone.utc).isoformat(),
+                "user_email": clean_email,
+                "relationships": {
+                    "app_sales.product_id": "app_products.id",
+                    "app_inventory_movements.product_id": "app_products.id",
+                    "app_anomalies.product_id": "app_products.id",
+                },
+            },
+            "products": fetch_products(),
+            "sales": fetch_sales(),
+            "purchases": fetch_purchases(),
+            "suppliers": fetch_table("SELECT id, name, category, phone, email, hub, lead_time_days, is_verified, created_at FROM app_suppliers WHERE user_email = ? ORDER BY name ASC"),
+            "customers": fetch_table("SELECT id, name, phone, email, address, total_spend, created_at FROM app_customers WHERE user_email = ? ORDER BY name ASC"),
+            "movements": fetch_table("SELECT id, product_id, sku, movement_type, qty_delta, balance_after, unit_cost, reference_id, notes, timestamp FROM app_inventory_movements WHERE user_email = ? ORDER BY timestamp DESC"),
+            "anomalies": fetch_table("SELECT id, product_id, sku, product_name, date, metric_value, expected_value, z_score, iqr_flag, severity, anomaly_type, explanation, recommended_action FROM app_anomalies WHERE user_email = ? ORDER BY date DESC"),
+        }
+        return Response(
+            content=json.dumps(backup_payload, indent=2),
+            media_type="application/json",
+            headers={"Content-Disposition": f'attachment; filename="smartstock_backup_{clean_email.split("@")[0]}.json"'},
+        )
+
+    if dataset in ("products", "inventory"):
+        rows = fetch_products()
+    elif dataset == "sales":
+        rows = fetch_sales()
+    elif dataset == "purchases":
+        rows = fetch_purchases()
+    elif dataset == "suppliers":
+        rows = fetch_table("SELECT id, name, category, phone, email, hub, lead_time_days, is_verified, created_at FROM app_suppliers WHERE user_email = ? ORDER BY name ASC")
+    elif dataset == "customers":
+        rows = fetch_table("SELECT id, name, phone, email, address, total_spend, created_at FROM app_customers WHERE user_email = ? ORDER BY name ASC")
+    elif dataset == "movements":
+        rows = fetch_table("SELECT id, product_id, sku, movement_type, qty_delta, balance_after, unit_cost, reference_id, notes, timestamp FROM app_inventory_movements WHERE user_email = ? ORDER BY timestamp DESC")
+    elif dataset == "anomalies":
+        rows = fetch_table("SELECT id, product_id, sku, product_name, date, metric_value, expected_value, z_score, iqr_flag, severity, anomaly_type, explanation, recommended_action FROM app_anomalies WHERE user_email = ? ORDER BY date DESC")
+    elif dataset == "forecasts":
+        prods = fetch_products()
+        rows = []
+        for p in prods:
+            fc_res = get_user_product_forecast(UserForecastRequest(product_id=str(p["id"]), horizon_days=14, model="best"), current_user, db)
+            tot = round(sum(pt["predicted_sales"] for pt in fc_res.get("forecasts", [])), 2)
+            rows.append({
+                "sku": p["sku"],
+                "product_name": p["name"],
+                "stock_on_hand": p["stock_on_hand"],
+                "status": fc_res["status"],
+                "model_used": fc_res["model_used"],
+                "observed_days": fc_res["observed_days"],
+                "forecast_14d_units": tot,
+                "message": fc_res["message"],
+            })
+    else:
+        rows = []
+
+    if format == "json":
+        return {"dataset": dataset, "count": len(rows), "rows": rows}
+
+    output = io.StringIO()
+    if rows:
+        fieldnames = list(rows[0].keys())
+        writer = csv.DictWriter(output, fieldnames=fieldnames)
+        writer.writeheader()
+        for r in rows:
+            clean_row = {}
+            for k, v in r.items():
+                s = "" if v is None else str(v)
+                stripped = s.lstrip()
+                if (stripped and stripped[0] in ("=", "+", "-", "@")) or (s and s[0] in ("\t", "\r", "\n")):
+                    s = "'" + s
+                clean_row[k] = s
+            writer.writerow(clean_row)
+    else:
+        output.write("no_records\n")
+
+    return Response(
+        content=output.getvalue(),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="smartstock_{dataset}.csv"'},
+    )
+
 

@@ -159,19 +159,53 @@ def init_db(conn: sqlite3.Connection | None = None) -> None:
             );
         """)
 
-        # Migration: ensure category_name exists on app_products
+        # Migration: ensure category_name and extended business columns exist on app_products
         cursor.execute("PRAGMA table_info(app_products);")
         prod_cols = [row[1] for row in cursor.fetchall()]
         if "category_name" not in prod_cols:
             cursor.execute("ALTER TABLE app_products ADD COLUMN category_name TEXT DEFAULT 'Groceries & Household';")
+        if "barcode" not in prod_cols:
+            cursor.execute("ALTER TABLE app_products ADD COLUMN barcode TEXT DEFAULT '';")
+        if "brand" not in prod_cols:
+            cursor.execute("ALTER TABLE app_products ADD COLUMN brand TEXT DEFAULT '';")
+        if "unit_of_measurement" not in prod_cols:
+            cursor.execute("ALTER TABLE app_products ADD COLUMN unit_of_measurement TEXT DEFAULT 'unit';")
+        if "tax_pct" not in prod_cols:
+            cursor.execute("ALTER TABLE app_products ADD COLUMN tax_pct REAL DEFAULT 0.0;")
+        if "import_batch_id" not in prod_cols:
+            cursor.execute("ALTER TABLE app_products ADD COLUMN import_batch_id TEXT;")
 
-        # Migration: ensure unit_cost and idempotency_key columns exist on older tables
+        # Migration: ensure unit_cost, idempotency_key, and extended transaction columns exist on app_sales
         cursor.execute("PRAGMA table_info(app_sales);")
         sales_cols = [row[1] for row in cursor.fetchall()]
         if "unit_cost" not in sales_cols:
             cursor.execute("ALTER TABLE app_sales ADD COLUMN unit_cost REAL DEFAULT NULL;")
         if "idempotency_key" not in sales_cols:
             cursor.execute("ALTER TABLE app_sales ADD COLUMN idempotency_key TEXT;")
+        if "invoice_number" not in sales_cols:
+            cursor.execute("ALTER TABLE app_sales ADD COLUMN invoice_number TEXT DEFAULT '';")
+        if "discount" not in sales_cols:
+            cursor.execute("ALTER TABLE app_sales ADD COLUMN discount REAL DEFAULT 0.0;")
+        if "tax" not in sales_cols:
+            cursor.execute("ALTER TABLE app_sales ADD COLUMN tax REAL DEFAULT 0.0;")
+        if "payment_method" not in sales_cols:
+            cursor.execute("ALTER TABLE app_sales ADD COLUMN payment_method TEXT DEFAULT 'Cash';")
+        if "sales_channel" not in sales_cols:
+            cursor.execute("ALTER TABLE app_sales ADD COLUMN sales_channel TEXT DEFAULT 'POS';")
+        if "return_status" not in sales_cols:
+            cursor.execute("ALTER TABLE app_sales ADD COLUMN return_status TEXT DEFAULT 'completed';")
+        if "import_batch_id" not in sales_cols:
+            cursor.execute("ALTER TABLE app_sales ADD COLUMN import_batch_id TEXT;")
+
+        # Migration: ensure import_batch_id exists on app_purchase_orders and app_suppliers
+        cursor.execute("PRAGMA table_info(app_purchase_orders);")
+        po_cols = [row[1] for row in cursor.fetchall()]
+        if "import_batch_id" not in po_cols:
+            cursor.execute("ALTER TABLE app_purchase_orders ADD COLUMN import_batch_id TEXT;")
+        cursor.execute("PRAGMA table_info(app_suppliers);")
+        sup_cols = [row[1] for row in cursor.fetchall()]
+        if "import_batch_id" not in sup_cols:
+            cursor.execute("ALTER TABLE app_suppliers ADD COLUMN import_batch_id TEXT;")
 
         # 7. User Authentication Sessions Table
         cursor.execute("""
@@ -202,15 +236,94 @@ def init_db(conn: sqlite3.Connection | None = None) -> None:
             );
         """)
 
+        # 9. User-Scoped Customers Table
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS app_customers (
+                id TEXT PRIMARY KEY,
+                user_email TEXT NOT NULL,
+                name TEXT NOT NULL,
+                phone TEXT DEFAULT '',
+                email TEXT DEFAULT '',
+                address TEXT DEFAULT '',
+                total_spend REAL DEFAULT 0.0,
+                import_batch_id TEXT,
+                created_at TEXT NOT NULL
+            );
+        """)
+
+        # 10. Auditable Inventory Movement Ledger
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS app_inventory_movements (
+                id TEXT PRIMARY KEY,
+                user_email TEXT NOT NULL,
+                product_id TEXT NOT NULL,
+                sku TEXT DEFAULT '',
+                movement_type TEXT NOT NULL,
+                qty_delta INTEGER NOT NULL,
+                balance_after INTEGER DEFAULT 0,
+                unit_cost REAL,
+                reference_id TEXT DEFAULT '',
+                notes TEXT DEFAULT '',
+                import_batch_id TEXT,
+                timestamp TEXT NOT NULL
+            );
+        """)
+
+        # 11. Persisted Anomaly Detection Logs
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS app_anomalies (
+                id TEXT PRIMARY KEY,
+                user_email TEXT NOT NULL,
+                product_id TEXT,
+                sku TEXT DEFAULT '',
+                product_name TEXT NOT NULL,
+                date TEXT NOT NULL,
+                metric_value REAL DEFAULT 0.0,
+                expected_value REAL DEFAULT 0.0,
+                z_score REAL DEFAULT 0.0,
+                iqr_flag INTEGER DEFAULT 0,
+                severity TEXT DEFAULT 'medium',
+                anomaly_type TEXT DEFAULT 'demand_spike',
+                explanation TEXT DEFAULT '',
+                recommended_action TEXT DEFAULT '',
+                created_at TEXT NOT NULL
+            );
+        """)
+
+        # 12. Business Data Import & Migration Audit Batches
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS app_import_batches (
+                id TEXT PRIMARY KEY,
+                user_email TEXT NOT NULL,
+                mode TEXT NOT NULL,
+                file_names_json TEXT NOT NULL,
+                summary_json TEXT NOT NULL,
+                rollback_snapshots_json TEXT DEFAULT '[]',
+                status TEXT DEFAULT 'completed',
+                rolled_back INTEGER DEFAULT 0,
+                created_at TEXT NOT NULL
+            );
+        """)
+        cursor.execute("PRAGMA table_info(app_import_batches);")
+        batch_cols = [row[1] for row in cursor.fetchall()]
+        if "rollback_snapshots_json" not in batch_cols:
+            cursor.execute("ALTER TABLE app_import_batches ADD COLUMN rollback_snapshots_json TEXT DEFAULT '[]';")
+
         # Indexes for fast lookup
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_sales_date ON sales(date);")
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_sales_store_item ON sales(store, item);")
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_sku_master_store_item ON sku_master(store, item);")
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_app_users_email ON app_users(email);")
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_app_products_user ON app_products(user_email);")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_app_products_user_sku ON app_products(user_email, sku);")
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_app_po_user ON app_purchase_orders(user_email);")
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_app_sales_user ON app_sales(user_email);")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_app_sales_user_ts ON app_sales(user_email, timestamp);")
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_app_suppliers_user ON app_suppliers(user_email);")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_app_customers_user ON app_customers(user_email);")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_app_movements_user_prod ON app_inventory_movements(user_email, product_id);")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_app_anomalies_user_date ON app_anomalies(user_email, date);")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_app_import_batches_user ON app_import_batches(user_email);")
         cursor.execute("DROP INDEX IF EXISTS idx_app_sales_idempotency;")
         cursor.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_app_sales_user_idempotency ON app_sales(user_email, idempotency_key) WHERE idempotency_key IS NOT NULL;")
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_app_sessions_token ON app_sessions(token);")

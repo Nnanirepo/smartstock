@@ -1,36 +1,22 @@
-# PRD: Data Persistence, Sales History & New Product Forecasting Fix
+# PRD: Complete Database Audit, Intelligent Data Import Center & AI Initialization
 
-## 1. Root Causes Identified
-1. **Sales History Disappearing After Logout/Login**:
-   - `SmartStock.getSales()` and `SmartStock.getRevenue()` in `stitch/smartstock-bridge.js` read exclusively from `localStorage`, which is wiped by `purgeAllTenantData()` on `signOut()` and `signIn()`.
-   - The frontend never called `GET /api/v1/user/sales` to hydrate persisted sales from SQLite (`app_sales`) after login or page load.
-   - `SmartStock.updateStock()` fired `POST /api/v1/user/sales` without `await`, without checking `!resp.ok`, and without generating a default `idempotency_key`; positive stock adjustments (`delta > 0`) were not synced to `PUT /api/v1/user/products/{id}`.
-2. **Fake Demand Forecasts for New Shops & New Products**:
-   - `stitch/screens/04_forecasts.html` (`loadForecastData`) had no backend user-catalog forecasting endpoint; in `catalog` mode it fell through to `buildLocalDeterministicSeries()` which fabricated 14 days of synthetic history and predictions using `Math.sin()` and `reorder_point / 4`.
-   - `SmartStock.renderDemandVelocity()` in `stitch/smartstock-bridge.js` fabricated predicted demand bars (`5% of stock_on_hand`) even when `allSales.length === 0`.
+## 1. Phase 1 Audit Findings
+1. **Database & Supabase Connectivity**:
+   - `.env` defines `SUPABASE_URL` only; `SUPABASE_ANON_KEY` and `SUPABASE_SERVICE_ROLE_KEY` are unset.
+   - Frontend `supabase` client in `stitch/smartstock-bridge.js` resolves to `null`; backend `get_supabase_service()` raises `ValueError` on the 4 legacy `/api/*` routes.
+   - Active production persistence runs on SQLite WAL (`data/supply_chain.db`) with 8 tables (`sales`, `sku_master`, `app_users`, `app_sessions`, `app_products`, `app_sales`, `app_purchase_orders`, `app_suppliers`).
+2. **Root Cause of the 968-Product / Low-Stock CSV Bug (`trial@gmail.com`)**:
+   - Inspected `app_products` for `trial@gmail.com`: `980` rows (`965` marked `low_stock`), `unit_price = 2026.0`, `unit_cost = 1722.0`, `stock_on_hand = 1..4`, `reorder_point = 1..4`.
+   - Caused by `importCSV()` in `stitch/smartstock-bridge.js`:
+     - `col.includes('sale')` matched `sale_date` (`2026-...`) as `unit_price`, yielding `2026.0` and `unit_cost = 2026 * 0.85 = 1722.0`.
+     - `col.includes('qty')` matched transaction `qty_sold` (`1..4`) as `stock_on_hand`.
+     - Positional fallback (`reorderIdx = 4`) / matching mapped `1..4` to `reorder_point`, making `stock <= reorder_point` (`low_stock`) for 965 rows.
+     - Every historical transaction row was inserted as a brand-new product instead of grouping by SKU and routing transactions to `app_sales`.
 
-## 2. Solution Architecture
-### A. Backend (`app/main.py`)
-- Add `POST /api/v1/user/forecast` authenticated endpoint strictly scoped to `current_user["email"]`:
-  - Queries `app_products WHERE id = ? AND user_email = ?` and `app_sales WHERE user_email = ? AND (product_id = ? OR LOWER(product_name) = LOWER(?)) ORDER BY timestamp ASC`.
-  - Aggregates genuine daily unit sales from first sale date to today (zero-filling only days between first sale and today).
-  - If 0 sales or `< 7` days of observation span / `< 3` active sale days: returns `status: "insufficient_history"`, `has_sufficient_data: false`, `forecast: []`, and message `"Not enough sales history yet. Start recording sales to build your demand forecast."`.
-  - If `7 <= observed_days < 14` (and >= 3 active sale days): returns `status: "preliminary"`, `is_preliminary: true`, using `forecast_seasonal_naive` / damped average from `app/services/forecasting.py`, clearly labeled with limitations.
-  - If `observed_days >= 14`: runs `fit_predict_holt_winters` or `RandomForestRegressor` (via `app/services/forecasting.py` / `features.py`) on genuine store history, returning `status: "ready"`, `is_preliminary: false`.
-  - If data is irregular or all-zero in recent window, explains the limitation instead of inventing demand.
-
-### B. Frontend Persistence & Sync (`stitch/smartstock-bridge.js`)
-- Add `syncSales()` calling `GET /api/v1/user/sales` (scoped by bearer token), normalizing records, caching in user-scoped `localStorage`, and reconciling `smartstock_revenue` strictly from persisted sales.
-- Call `await this.syncSales()` during `signIn()`, `bindLivePageData()` (initial hydration per page load), and after POS/stock mutations.
-- Make `getRevenue()` compute from `getSales()` if `smartstock_revenue` is unhydrated, guaranteeing ledger reconciliation.
-- Make `updateStock()` `await` `POST /api/v1/user/sales` (with auto-generated `idempotency_key`) BEFORE mutating local state when authenticated; abort/rollback if server rejects; sync `delta > 0` via `PUT /api/v1/user/products/{id}`.
-- In `renderDemandVelocity()`, if `allSales.length === 0`, show empty-state message instead of synthetic 5% stock fallback.
-
-### C. Forecasting UI (`stitch/screens/04_forecasts.html`)
-- In `catalog` mode, call `POST /api/v1/user/forecast` for the selected product.
-- Never call `buildLocalDeterministicSeries()` for real store catalog products.
-- Render clear insufficient-history state (`"Not enough sales history yet. Start recording sales to build your demand forecast."`), zero out horizon demand in the Order Calculator when insufficient, and show clear Preliminary Forecast badge & limitations when `is_preliminary === true`.
-
-## 3. Database Safety
-- Verified online SQLite backup created at `data/supply_chain_backup_20261130_persistence_fix.db` (`PRAGMA integrity_check;` = `ok`).
-- Zero schema drops, zero truncations, zero account resets.
+## 2. Requirements
+- Safe, additive schema upgrades (`app_customers`, `app_inventory_movements`, `app_anomalies`, `app_import_batches`, plus missing business fields on `app_products` and `app_sales`) + matching Supabase SQL migration.
+- Fix CSV/XLSX import parsing, token-aware column mapping, and SKU-based deduplication.
+- Multi-step **Business Data Import & Migration Center** (CSV/XLSX/XLS, AI + deterministic column mapping, interactive mapping preview, validation, 3 import modes, idempotent batching, reconciliation report, migration summary, rollback).
+- Connect AI modules (Forecasting, Anomaly Detection, Replenishment, Segmentation, Analytics) to imported history.
+- Comprehensive Data Export Center (CSV + XLSX, filtered, full dataset, backup with manifest).
+- Full E2E verification (Tests A–H).

@@ -197,17 +197,55 @@
       const store = parseInt(document.getElementById('anom-store')?.value || '1', 10);
       const item = parseInt(document.getElementById('anom-item')?.value || '1', 10);
       const method = document.getElementById('anom-method')?.value || 'any';
+      const intelMode = (window.SmartStockEditorial && window.SmartStockEditorial.getIntelligenceMode)
+        ? window.SmartStockEditorial.getIntelligenceMode()
+        : 'business';
 
-      let rows = await SmartStock.fetchBackendAnomalies(store, item, method);
-      const live = Array.isArray(rows);
-      if (!live) {
-        rows = offlineSampleAnomalies(store, item, method);
+      let rows = null;
+      let live = false;
+      let usingStoreAnomalies = false;
+
+      if (intelMode === 'business' && window.SmartStock && SmartStock.getAuthToken && SmartStock.getAuthToken()) {
+        try {
+          const base = SmartStock.config?.apiBaseUrl || 'http://localhost:8000';
+          const res = await fetch(`${base}/api/v1/user/anomalies`, { headers: SmartStock.getAuthHeaders() });
+          if (res.ok) {
+            const payload = await res.json();
+            const storeRows = Array.isArray(payload.anomalies) ? payload.anomalies : [];
+            rows = storeRows.map(a => ({
+              date: a.date,
+              sales: Number(a.metric_value) || 0,
+              z_score: Number(a.z_score) || 0,
+              z_flag: Math.abs(Number(a.z_score) || 0) >= 2.2 ? 1 : 0,
+              iqr_flag: Number(a.iqr_flag) || 0,
+              product_name: a.product_name,
+              explanation: a.explanation,
+              severity: a.severity
+            })).filter(r => {
+              if (method === 'z') return r.z_flag === 1;
+              if (method === 'iqr') return r.iqr_flag === 1;
+              return true;
+            });
+            live = true;
+            usingStoreAnomalies = true;
+          }
+        } catch (e) {}
+      }
+
+      if (!usingStoreAnomalies) {
+        rows = await SmartStock.fetchBackendAnomalies(store, item, method);
+        live = Array.isArray(rows);
+        if (!live) {
+          rows = (intelMode === 'technical') ? offlineSampleAnomalies(store, item, method) : [];
+        }
       }
 
       const srcBadge = document.getElementById('anom-source-badge');
       if (srcBadge) {
         srcBadge.className = live ? 'ed-badge ed-badge-success' : 'ed-badge ed-badge-warning';
-        srcBadge.textContent = live ? 'Live FastAPI (/anomalies)' : 'Offline Sample Preview';
+        srcBadge.textContent = usingStoreAnomalies
+          ? 'My Store Anomalies (Live)'
+          : (live ? 'Benchmark FastAPI (/anomalies)' : 'Offline Preview');
       }
 
       const recent = rows.slice(-40).reverse();

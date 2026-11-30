@@ -1,30 +1,22 @@
-# Implementation Plan: Data Persistence, Sales History & New Product Forecasting Fix
+# Implementation Plan: Database Audit, Intelligent Import Center & AI Initialization
 
-## Wave 1: Backend User-Catalog Forecasting (`app/main.py` + `app/schemas.py`)
-- Define `UserForecastRequest` schema (`product_id: str`, `horizon: int = 14`, `model: str = "best"`).
-- Implement `POST /api/v1/user/forecast`:
-  - Strictly scoped to `current_user["email"]`.
-  - Queries `app_products` and `app_sales` for the specific product.
-  - Builds genuine daily series from `first_sale_date` to `today` (only genuine recorded sales).
-  - Applies data-sufficiency rules:
-    - `< 7` days span or `< 3` active sale days or `0` units -> `status: "insufficient_history"`, `forecast: []`, message `"Not enough sales history yet. Start recording sales to build your demand forecast."`.
-    - `7 <= span < 14` days (and `>= 3` active days) -> `status: "preliminary"`, `is_preliminary: true`, uses seasonal naive / damped moving average (`forecast_seasonal_naive`), clearly labeled.
-    - `span >= 14` days -> uses Holt-Winters (`fit_predict_holt_winters`) or Random Forest (`RandomForestRegressor` with lag/calendar features) depending on `model` and data length, returning `status: "ready"`, `is_preliminary: false`.
-    - Handles irregular / zero-variance / sparse series transparently.
+## Wave 1: Database Schema & Connectivity Hardening
+- `app/db.py`: Add additive tables (`app_customers`, `app_inventory_movements`, `app_anomalies`, `app_import_batches`), additive columns on `app_products` (`barcode`, `brand`, `unit_of_measurement`, `tax_pct`, `import_batch_id`) and `app_sales` (`invoice_number`, `discount`, `tax`, `payment_method`, `sales_channel`, `return_status`, `import_batch_id`), and performance indexes.
+- `supabase/migrations/20261130_smartstock_migration_center.sql`: Matching PostgreSQL + RLS migration.
+- `app/main.py`: Graceful 503 JSON response on legacy `/api/*` Supabase routes when `SUPABASE_SERVICE_ROLE_KEY` is unconfigured.
 
-## Wave 2: Frontend Persistence & Atomic Sync (`stitch/smartstock-bridge.js`)
-- Add `syncSales()` to fetch `GET /api/v1/user/sales`, normalize records, update `smartstock_sales_<email>` and `smartstock_revenue_<email>`.
-- Ensure `signIn()` and `bindLivePageData()` hydrate sales from backend.
-- Ensure `getRevenue()` reconciles with `getSales()` if cached revenue is missing.
-- Make `updateStock()` await `POST /api/v1/user/sales` (with `idempotency_key`) before updating local state, and sync `delta > 0` via `PUT /api/v1/user/products/{id}`.
-- Fix `renderDemandVelocity()` to show empty state when `allSales.length === 0`.
+## Wave 2: Backend Import, Reconciliation, Anomaly & Export Services
+- `app/services/import_engine.py`:
+  - Token-aware deterministic column mapper (fixes `sale_date` -> `price` bug!) + optional Gemini schema interpretation.
+  - Multi-entity validation & SKU-based reconciliation across products, sales, purchases, inventory snapshots, suppliers, customers.
+  - Idempotent batched commit (`initial_migration`, `add_new`, `update_existing`) + movement ledger logging + batch rollback.
+  - Anomaly scanner (`scan_user_anomalies`) persisting to `app_anomalies`.
+  - Full-dataset export builder (`products`, `inventory`, `sales`, `purchases`, `suppliers`, `customers`, `movements`, `anomalies`, `forecasts`, `backup`).
 
-## Wave 3: Forecasting UI (`stitch/screens/04_forecasts.html`)
-- Route `catalog` mode to `POST /api/v1/user/forecast`.
-- Remove `buildLocalDeterministicSeries()` fallback for real catalog SKUs.
-- Display exact insufficient-history message and zeroed Order Calculator when insufficient data; display preliminary badge and limitation note when preliminary.
+## Wave 3: Frontend Intelligent Import & Export Center
+- Multi-step Migration Center modal triggered by **Import CSV / Data** button (CSV/XLSX/XLS upload, template downloads, interactive mapping editor, validation/reconciliation report, commit, summary, rollback).
+- Data Export Center modal (CSV/XLSX, filters, full backup).
+- Connect `08_anomalies.html` to `GET/POST /api/v1/user/anomalies` for live store anomaly detection.
 
-## Wave 4-7: Sync, E2E Acceptance Scenarios (A-F), CodeRabbit Gate, Report
-- Sync `stitch/` to `SmartStock/stitch/`.
-- Restart backend cleanly and run automated E2E tests covering Scenarios A, B, C, D, E, F.
-- Run CodeRabbit review subagent and remediate any findings.
+## Wave 4-5: Sync, E2E Tests A–H, CodeRabbit Review & Report
+- Run automated tests A–H and CodeRabbit review pass.

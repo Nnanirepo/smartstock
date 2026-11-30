@@ -1,13 +1,8 @@
-# Progress Log - Data Persistence, Sales History & New Product Forecasting Fix
+# Progress Log - Database Audit, Intelligent Import Center & AI Initialization
 
-- [x] Verified online SQLite backup created: `data/supply_chain_backup_20261130_persistence_fix.db`.
-- [x] Created branch `feature/data-persistence-and-forecasting-fix`.
-- [x] Investigated root causes for sales history disappearance and fake new-product forecasts.
-- [x] Updated `PRD.md` and `.planning/PLAN.md`.
-- [x] Wave 1: Added `POST /api/v1/user/forecast` in `app/main.py` using genuine tenant `app_sales` & `app/services/forecasting.py`.
-- [x] Wave 2: Fixed `syncSalesFromBackend()`, `getRevenue()`, `updateStock()`, and `renderDemandVelocity()` in `stitch/smartstock-bridge.js`.
-- [x] Wave 3: Updated `stitch/screens/04_forecasts.html` to remove synthetic fallback for catalog products and render insufficient-history / preliminary forecast states cleanly.
-- [x] Wave 4: Synced `stitch/` -> `SmartStock/stitch/`.
-- [x] Wave 5: Verified all 6 Acceptance Scenarios (A-F) end-to-end against live SQLite & APIs, plus Playwright browser verification.
-- [x] Wave 6: CodeRabbit review pass & all remediations applied (`bulk_import_products` ownership check, `updateStock` network-error abort, `tests/test_persistence_and_forecasting.py`).
-- [x] Wave 7: Final verification & report ready.
+- [x] Phase 1: Audited architecture, `.env`, Supabase config, `data/supply_chain.db`, and traced exact root cause of the 968-product `2026.0` CSV import bug.
+- [x] Wave 1: Safe additive SQLite schema & indexes in `app/db.py` + Supabase migration `supabase/migrations/20261130_smartstock_migration_center.sql` + graceful guard on unconfigured Supabase routes.
+- [x] Wave 2: Backend Intelligent Import, Validation, Reconciliation, Batch Commit, Rollback & Export Engine (`app/services/import_engine.py` + `app/main.py` endpoints + `app_anomalies` scan).
+- [x] Wave 3: Frontend Business Data Import & Migration Center + Data Export Center (`stitch/migration-center.js`, `03_inventory.html`, `08_anomalies.html`, `02_overview.html`, `06_settings.html`, `11_analytics.html`).
+- [x] Wave 4: Synced `stitch/` -> `SmartStock/stitch/`, restarted backend, and passed E2E Tests A–H (`tests/test_import_center_and_audit.py` + `tests/test_persistence_and_forecasting.py`).
+- [x] Wave 5: CodeRabbit security & quality review pass completed; all 2 Critical and 4 Major findings remediated and re-verified.

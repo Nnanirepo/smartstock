@@ -56,6 +56,7 @@
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <script src="../smartstock-bridge.js?v=2.2"></script>
   <script src="../editorial-shell.js"></script>
+  <script src="../migration-center.js"></script>
 </head>
 <body class="min-h-screen antialiased">
 
@@ -201,9 +202,9 @@
             <section class="ed-sheet p-5 space-y-2.5">
               <h3 class="font-editorial text-lg font-semibold" style="color:var(--text-primary);">Data, Sample Catalog &amp; Session</h3>
 
-              <button type="button" onclick="SmartStock.exportCurrentInventory()" class="ed-btn-secondary w-full justify-start text-xs">
+              <button type="button" onclick="SmartStockMigration.openExportModal()" class="ed-btn-secondary w-full justify-start text-xs">
                 <span class="material-symbols-outlined text-[17px]">download</span>
-                <span>Download Catalog Backup (CSV)</span>
+                <span>Open Data Export &amp; Backup Center</span>
               </button>
               <button type="button" onclick="SmartStock.openImportModal()" class="ed-btn-secondary w-full justify-start text-xs">
                 <span class="material-symbols-outlined text-[17px]">upload_file</span>

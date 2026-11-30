@@ -52,6 +52,7 @@
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <script src="../smartstock-bridge.js?v=2.2"></script>
   <script src="../editorial-shell.js"></script>
+  <script src="../migration-center.js"></script>
 </head>
 <body class="min-h-screen antialiased">
 
@@ -73,9 +74,9 @@
               <option value="This Month" selected>This Month</option>
               <option value="All Time">All Time</option>
             </select>
-            <button type="button" onclick="SmartStock.exportCurrentInventory()" class="ed-btn-secondary text-xs">
+            <button type="button" onclick="SmartStockMigration.openExportModal()" class="ed-btn-secondary text-xs">
               <span class="material-symbols-outlined text-[16px]">file_download</span>
-              <span>Export Catalog CSV</span>
+              <span>Export Data Center</span>
             </button>
           </div>
         </section>
