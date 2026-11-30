@@ -50,9 +50,9 @@
     })();
   </script>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-  <script src="../smartstock-bridge.js?v=2.2"></script>
+  <script src="../smartstock-bridge.js?v=2.8"></script>
   <script src="../editorial-shell.js"></script>
-  <script src="../migration-center.js"></script>
+  <script src="../migration-center.js?v=2.8"></script>
 </head>
 <body class="min-h-screen antialiased">
 
@@ -192,10 +192,10 @@
       document.getElementById('an-sku-badge').textContent = `${list.length} catalog SKUs`;
       document.getElementById('an-rev').textContent = SmartStock.formatINR(summary.revenue);
       document.getElementById('an-tx').textContent = `${summary.count} sales • ${summary.totalUnits} units`;
-      document.getElementById('an-profit').textContent = summary.costAvailable ? SmartStock.formatINR(summary.grossProfit) : 'Unavailable';
-      document.getElementById('an-margin').textContent = (summary.costAvailable && summary.grossMargin !== null)
-        ? `${summary.grossMargin.toFixed(1)}% gross margin`
-        : 'Cost basis missing';
+      const profVal = (summary.grossProfit !== null && summary.grossProfit !== undefined) ? summary.grossProfit : 0;
+      const margVal = (summary.grossMargin !== null && summary.grossMargin !== undefined) ? summary.grossMargin : 0;
+      document.getElementById('an-profit').textContent = SmartStock.formatINR(profVal);
+      document.getElementById('an-margin').textContent = `${margVal.toFixed(1)}% gross margin`;
 
       const assetCost = SmartStock.getInventoryValuation(list);
       const retailVal = SmartStock.fromPaise(list.reduce(function(acc, p) {

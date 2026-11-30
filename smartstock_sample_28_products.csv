@@ -1,0 +1,29 @@
+name,sku,unit_price,unit_cost,stock_on_hand,reorder_point,category
+Aashirvaad Shudh Chakki Atta 5kg,SKU-ATT-001,275,235,28,10,Groceries & Grains
+India Gate Basmati Rice Classic 5kg,SKU-RIC-002,540,465,18,8,Groceries & Grains
+Tata Sampann Toor Dal 1kg,SKU-DAL-003,185,158,32,12,Groceries & Grains
+Organic Moong Dal Yellow 1kg,SKU-DAL-004,160,136,14,8,Groceries & Grains
+Fortune Sunlite Refined Sunflower Oil 1L,SKU-OIL-005,155,134,40,15,Oils & Spices
+Saffola Gold Blended Oil 1L,SKU-OIL-006,195,168,22,10,Oils & Spices
+Tata Salt Vacuum Evaporated 1kg,SKU-SPC-007,28,22,60,20,Oils & Spices
+Everest Turmeric Powder 200g,SKU-SPC-008,74,60,26,10,Oils & Spices
+MDH Deggi Mirch Chilli Powder 100g,SKU-SPC-009,92,76,19,8,Oils & Spices
+Amul Taaza Toned Milk 1L Tetra,SKU-DAI-010,74,64,35,12,Packaged Foods & Dairy
+Amul Butter Pasteurised 500g,SKU-DAI-011,285,252,16,6,Packaged Foods & Dairy
+Amul Pure Ghee 1L Tin,SKU-DAI-012,640,565,12,5,Packaged Foods & Dairy
+Britannia Good Day Cashew 200g,SKU-PKG-013,45,37,48,15,Packaged Foods & Dairy
+Maggi 2-Minute Masala Noodles 560g,SKU-PKG-014,112,95,42,15,Packaged Foods & Dairy
+Parle-G Original Gluco Biscuits 800g,SKU-PKG-015,90,75,55,18,Packaged Foods & Dairy
+Kissan Mixed Fruit Jam 500g,SKU-PKG-016,175,148,15,6,Packaged Foods & Dairy
+Tata Tea Gold Leaf 500g,SKU-BEV-017,310,265,24,8,Beverages
+Nescafe Classic Instant Coffee 100g,SKU-BEV-018,340,290,14,6,Beverages
+Bournvita Health Drink Jar 500g,SKU-BEV-019,245,208,18,7,Beverages
+Real Mixed Fruit Juice 1L,SKU-BEV-020,125,102,20,8,Beverages
+Surf Excel Easy Wash Detergent 1.5kg,SKU-HOM-021,235,198,30,10,Personal & Home Care
+Vim Dishwash Liquid Gel 750ml,SKU-HOM-022,165,138,25,10,Personal & Home Care
+Lizol Disinfectant Floor Cleaner 1L,SKU-HOM-023,215,178,22,8,Personal & Home Care
+Harpic Power Plus Toilet Cleaner 1L,SKU-HOM-024,198,164,19,8,Personal & Home Care
+Dettol Original Antiseptic Soap 4x125g,SKU-PER-025,180,148,34,12,Personal & Home Care
+Colgate Strong Teeth Toothpaste 300g,SKU-PER-026,158,132,27,10,Personal & Home Care
+Clinic Plus Strong & Long Shampoo 650ml,SKU-PER-027,320,268,16,6,Personal & Home Care
+Good Knight Gold Flash Refill 45ml,SKU-HOM-028,84,68,29,10,Personal & Home Care

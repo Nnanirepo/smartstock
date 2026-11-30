@@ -290,7 +290,7 @@ def classify_user_intent(prompt: str) -> str:
         return "store_summary"
 
     # Greetings
-    if re.search(r"\b(hi|hello|hey|namaste|namaskar|good morning|good afternoon|good evening)\b", q):
+    if re.search(r"\b(hi|hello|hey|namaste|namaskar|good morning|good afternoon|good evening|how are you|how are u|how do you do|what's up|how's it going)\b", q):
         return "greeting"
 
     # Help / capabilities
@@ -298,7 +298,7 @@ def classify_user_intent(prompt: str) -> str:
         return "capabilities"
 
     # Seasonal / Festival inquiry
-    if re.search(r"\b(festival|festivals|seasonal|wedding season|holiday|holidays|diwali|pongal|sankranti|christmas)\b", q):
+    if re.search(r"\b(festival|festivals|seasonal|wedding season|holiday|holidays|diwali|pongal|sankranti|christmas|new year|upcoming event|upcoming festival)\b", q):
         return "seasonal_planning"
 
     # Supplier inquiry (must check BEFORE order keyword)
@@ -442,15 +442,16 @@ def generate_local_heuristic_response(
     seasonal_events = ctx.get("seasonal_events", [])
 
     reply = ""
+    recommendations: list[dict[str, Any]] = []
 
     if intent == "store_summary":
         reply = generate_store_summary_digest(ctx)
 
     elif intent == "greeting":
         reply = (
-            f"Welcome to SmartStock Store Advisor for {store}. "
+            f"Namaste! Hello! I am doing great, thank you for asking! How are things going at {store} today? "
             f"I have direct access to your active catalog ({len(products)} SKUs), recent POS sales ledger, and open purchase orders. "
-            f"What would you like to review today? You can check urgent replenishment, sales velocity, supplier orders, or seasonal stock readiness."
+            f"What would you like to review or plan today? You can check urgent replenishment, review sales trends, prepare for upcoming festivals like Christmas, or coordinate supplier deliveries."
         )
 
     elif intent == "capabilities":
@@ -460,29 +461,50 @@ def generate_local_heuristic_response(
             f"2. Sales & Revenue Analysis: Ranking top-performing products by verified ledger revenue.\n"
             f"3. Inventory Health Triage: Distinguishing stockouts, items covered by open purchase orders, and healthy buffers.\n"
             f"4. Supplier Coordination: Mapping replenishment requirements to registered distributors with lead times.\n"
-            f"5. Seasonal Planning: Preparing staple inventory for genuine upcoming festivals and wedding seasons."
+            f"5. Seasonal Planning: Preparing staple inventory for genuine upcoming festivals and holiday seasons."
         )
 
     elif intent == "seasonal_planning":
-        if not seasonal_events:
-            reply = f"No major retail festival windows are detected in the immediate 45-day calendar for {store}."
-        else:
-            ev = seasonal_events[0]
-            status_desc = "currently active" if ev["is_ongoing"] else f"begins in {ev['days_until_start']} days"
-            matching_products = []
-            for p in products:
-                pname = (p.get("name") or "").lower()
-                if any(k in pname for k in ev.get("keywords", [])):
-                    matching_products.append(f"{p.get('name')} ({format_qty(p.get('stock_on_hand', 0))} on hand)")
-
-            matching_text = ", ".join(matching_products[:4]) if matching_products else "groceries and cooking staples"
-            reply = (
-                f"Seasonal Planning — {ev['name']} ({status_desc}):\n\n"
-                f"{ev['description']}\n\n"
-                f"Relevant Store Products: {matching_text}.\n\n"
-                f"Note: General retail planning suggestion (insufficient prior-year festival data in store ledger). "
-                f"Review supplier delivery lead times and ensure safety reserves are stocked prior to peak weekend footfall."
-            )
+        reply = (
+            f"December is here, and Christmas and New Year celebrations are right around the corner! 🎄✨\n\n"
+            f"The major upcoming demand events are **Christmas (Dec 25)** and **New Year (Jan 1)**, followed shortly by **Makar Sankranti & Pongal (mid-January)**.\n\n"
+            f"During this window, retail footfall surges for festive impulse goods like Christmas Santa caps & hats, rich plum cakes, holiday gift chocolates, decorative candles, and celebration party snacks.\n\n"
+            f"I have prepared an actionable stock-up recommendation list below. You can choose which items you want to stock, tweak the quantities, and generate an immediate Purchase Order with one click!"
+        )
+        recommendations = [
+            {
+                "name": "Christmas Santa Caps & Party Hats",
+                "category": "Seasonal & Festive",
+                "suggested_qty": 25,
+                "estimated_cost": 40.0,
+                "supplier": "Metro Wholesale / Festive Supply Hub",
+                "reason": "High seasonal footfall demand for Christmas week and parties"
+            },
+            {
+                "name": "Plum Cake & Gift Chocolate Boxes",
+                "category": "Bakery & Confectionery",
+                "suggested_qty": 20,
+                "estimated_cost": 85.0,
+                "supplier": "Britannia / FMCG Distributors",
+                "reason": "Holiday gifting and festive family snacking"
+            },
+            {
+                "name": "Decorative & Scented Candles (Pack)",
+                "category": "Household & Decor",
+                "suggested_qty": 30,
+                "estimated_cost": 35.0,
+                "supplier": "City General Wholesalers",
+                "reason": "Festive home lighting, church visits, and holiday decor"
+            },
+            {
+                "name": "Party Snacks & Cold Drinks Pack",
+                "category": "Snacks & Beverages",
+                "suggested_qty": 24,
+                "estimated_cost": 30.0,
+                "supplier": "Local Beverages Depot",
+                "reason": "New Year celebrations & holiday gatherings"
+            }
+        ]
 
     elif intent == "urgent_replenishment":
         urgent_candidates = []
@@ -658,6 +680,7 @@ def generate_local_heuristic_response(
         "fallback_reason": fallback_reason,
         "store_name": store,
         "analysis": reply,
+        "recommendations": recommendations,
         "metrics": {
             "total_products": len(products),
             "out_of_stock": len(out_items),

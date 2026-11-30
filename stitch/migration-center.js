@@ -6,10 +6,12 @@
 (function (window) {
     let migrationState = {
         step: 1,
-        mode: 'initial_migration',
+        mode: 'update_existing',
         files: [],        // { fileName, sheetName, headers, rows, analysis, entityType, mappings }
         validation: null, // response from /api/v1/user/import/validate
-        commitResult: null
+        commitResult: null,
+        isProcessing: false,
+        processingMessage: ''
     };
 
     const ALL_CANONICAL_FIELDS = [
@@ -60,7 +62,7 @@
     function getApiBase() {
         return (window.SmartStock && window.SmartStock.config && window.SmartStock.config.apiBaseUrl)
             || (window.__SMARTSTOCK_CONFIG__ && window.__SMARTSTOCK_CONFIG__.API_BASE_URL)
-            || (window.location && window.location.hostname ? `${window.location.protocol}//${window.location.hostname}:8000` : 'http://localhost:8000');
+            || (window.location && window.location.origin ? (window.location.port === '3000' ? `${window.location.protocol}//${window.location.hostname}:8000` : window.location.origin) : 'http://localhost:8000');
     }
 
     function getHeaders(extra = {}) {
@@ -97,22 +99,49 @@
         const clean = text.replace(/^\uFEFF/, '');
         const lines = clean.split(/\r?\n/).filter(l => l.trim().length > 0);
         if (lines.length === 0) return { headers: [], rows: [] };
-        const parseLine = (line) => {
-            if (window.SmartStock && typeof window.SmartStock.parseCSVLine === 'function') {
-                return window.SmartStock.parseCSVLine(line);
+
+        // Auto-detect delimiter from first line (comma, semicolon, tab, pipe)
+        let delimiter = ',';
+        const firstLine = lines[0];
+        let cComma = 0, cSemi = 0, cTab = 0, cPipe = 0;
+        let inQ = false;
+        for (let i = 0; i < firstLine.length; i++) {
+            if (firstLine[i] === '"') inQ = !inQ;
+            else if (!inQ) {
+                if (firstLine[i] === ',') cComma++;
+                else if (firstLine[i] === ';') cSemi++;
+                else if (firstLine[i] === '\t') cTab++;
+                else if (firstLine[i] === '|') cPipe++;
             }
+        }
+        if (cSemi > cComma && cSemi >= cTab && cSemi >= cPipe) delimiter = ';';
+        else if (cTab > cComma && cTab > cSemi && cTab >= cPipe) delimiter = '\t';
+        else if (cPipe > cComma && cPipe > cSemi && cPipe > cTab) delimiter = '|';
+
+        const parseLine = (line) => {
             const res = [];
             let cur = '';
-            let inQ = false;
+            let inQuotes = false;
             for (let i = 0; i < line.length; i++) {
                 const ch = line[i];
-                if (ch === '"') inQ = !inQ;
-                else if (ch === ',' && !inQ) { res.push(cur.trim()); cur = ''; }
-                else cur += ch;
+                if (ch === '"') {
+                    if (inQuotes && line[i + 1] === '"') {
+                        cur += '"';
+                        i++;
+                    } else {
+                        inQuotes = !inQuotes;
+                    }
+                } else if (ch === delimiter && !inQuotes) {
+                    res.push(cur.trim());
+                    cur = '';
+                } else {
+                    cur += ch;
+                }
             }
             res.push(cur.trim());
             return res;
         };
+
         const headers = parseLine(lines[0]).map(h => h.replace(/^"|"$/g, '').trim());
         const rows = [];
         for (let i = 1; i < lines.length; i++) {
@@ -194,112 +223,142 @@
         const dialog = document.getElementById('migration-center-dialog');
         if (!dialog) return;
 
-        const steps = ['1. Upload & Mode', '2. AI Column Mapping', '3. Validate & Reconcile', '4. Migration Summary'];
+        const steps = ['Step 1: Upload CSV', 'Step 2: Preview', 'Step 3: Import Complete'];
         const stepperHtml = steps.map((lbl, idx) => {
             const active = migrationState.step === (idx + 1);
             const done = migrationState.step > (idx + 1);
-            return `<div class="px-2.5 py-1 rounded-full text-[11px] font-semibold ${active ? 'bg-primary text-on-primary' : (done ? 'ed-badge-success' : 'ed-well')}" style="${!active && !done ? 'color:var(--text-secondary);' : ''}">${lbl}</div>`;
+            return `<div class="px-3 py-1 rounded-full text-xs font-semibold ${active ? 'bg-primary text-on-primary' : (done ? 'ed-badge-success' : 'ed-well')}" style="${!active && !done ? 'color:var(--text-secondary);' : ''}">${lbl}</div>`;
         }).join('');
 
         let bodyHtml = '';
 
-        if (migrationState.step === 1) {
+        if (migrationState.isProcessing) {
             bodyHtml = `
-                <div class="space-y-4">
-                    <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                        ${[
-                            { id: 'initial_migration', title: 'Initial Migration', desc: 'Import historical sales, catalog & opening stock.' },
-                            { id: 'add_new', title: 'Add New Data', desc: 'Append new records without overwriting existing SKUs.' },
-                            { id: 'update_existing', title: 'Update Existing', desc: 'Upsert matching products & stock by SKU.' }
-                        ].map(m => `
-                            <button type="button" onclick="SmartStockMigration.setMode('${m.id}')"
-                                class="p-3 rounded-xl border text-left transition-all cursor-pointer ${migrationState.mode === m.id ? 'border-emerald-700 ring-2 ring-emerald-700/20' : 'ed-rule'}"
-                                style="background:var(--bg-subtle);">
-                                <div class="text-xs font-bold" style="color:var(--text-primary);">${m.title}</div>
-                                <div class="text-[11px] mt-0.5" style="color:var(--text-secondary);">${m.desc}</div>
-                            </button>
-                        `).join('')}
-                    </div>
-
-                    <div class="border-2 border-dashed ed-rule rounded-xl p-6 text-center cursor-pointer hover:border-emerald-700 transition-colors"
-                         style="background:var(--bg-subtle);"
-                         onclick="document.getElementById('mig-file-input').click()">
-                        <span class="material-symbols-outlined text-[36px]" style="color:var(--accent-primary);">cloud_upload</span>
-                        <p class="text-sm font-semibold mt-1">Select CSV, XLSX, or XLS Files (Multi-file &amp; Multi-sheet supported)</p>
-                        <p class="text-xs mt-1" style="color:var(--text-secondary);">Upload product catalogs, 2–5 years of historical sales, current stock snapshots, purchases, or suppliers.</p>
-                        <input id="mig-file-input" type="file" multiple accept=".csv,.xlsx,.xls,text/csv" class="hidden" onchange="SmartStockMigration.handleFilesSelected(this.files)" />
-                    </div>
-
-                    ${migrationState.files.length > 0 ? `
-                        <div class="space-y-2">
-                            <div class="text-xs font-bold uppercase tracking-wider" style="color:var(--text-secondary);">Selected Sheets (${migrationState.files.length})</div>
-                            ${migrationState.files.map((f, i) => `
-                                <div class="ed-well px-3 py-2 flex items-center justify-between text-xs">
-                                    <div><strong>${esc(f.fileName)}</strong> <span style="color:var(--text-secondary);">(${esc(f.sheetName)}) • ${f.rows.length} rows • ${f.headers.length} columns</span></div>
-                                    <button type="button" onclick="SmartStockMigration.removeFile(${i})" class="text-xs font-semibold" style="color:var(--status-danger);">Remove</button>
-                                </div>
-                            `).join('')}
-                        </div>
-                    ` : ''}
-
-                    <div class="pt-2 border-t ed-rule flex flex-wrap items-center justify-between gap-2 text-xs">
-                        <div class="flex flex-wrap items-center gap-2">
-                            <span style="color:var(--text-secondary);">Sample Templates:</span>
-                            <button type="button" onclick="SmartStockMigration.downloadSampleTemplate('products')" class="font-semibold hover:underline" style="color:var(--accent-primary);">Products CSV</button>
-                            <button type="button" onclick="SmartStockMigration.downloadSampleTemplate('sales')" class="font-semibold hover:underline" style="color:var(--accent-primary);">Historical Sales CSV</button>
-                            <button type="button" onclick="SmartStockMigration.downloadSampleTemplate('purchases')" class="font-semibold hover:underline" style="color:var(--accent-primary);">Purchases CSV</button>
-                            <button type="button" onclick="SmartStockMigration.downloadSampleTemplate('suppliers')" class="font-semibold hover:underline" style="color:var(--accent-primary);">Suppliers CSV</button>
-                        </div>
-                        <button type="button" ${migrationState.files.length === 0 ? 'disabled' : ''} onclick="SmartStockMigration.goToMapping()"
-                            class="ed-btn-primary text-xs ${migrationState.files.length === 0 ? 'opacity-50 cursor-not-allowed' : ''}">
-                            Analyze &amp; Map Columns →
-                        </button>
+                <div class="py-12 flex flex-col items-center justify-center space-y-4 text-center">
+                    <span class="material-symbols-outlined text-[44px] animate-spin text-primary">progress_activity</span>
+                    <div>
+                        <h4 class="font-editorial text-lg font-semibold text-on-surface">${esc(migrationState.processingMessage || 'Processing spreadsheet...')}</h4>
+                        <p class="text-xs text-on-surface-variant mt-1">Analyzing columns, validating numbers, and preparing live preview...</p>
                     </div>
                 </div>
             `;
-        } else if (migrationState.step === 2) {
+        } else if (migrationState.step === 1) {
             bodyHtml = `
-                <div class="space-y-5">
-                    ${migrationState.files.map((f, fIdx) => `
-                        <div class="ed-sheet p-4 space-y-3">
-                            <div class="flex flex-wrap items-center justify-between gap-2 pb-2 border-b ed-rule">
-                                <div>
-                                    <span class="text-xs font-bold">${esc(f.fileName)} (${esc(f.sheetName)})</span>
-                                    <span class="text-[11px] ml-2" style="color:var(--text-secondary);">${f.rows.length} rows</span>
-                                </div>
-                                <div class="flex items-center gap-2 text-xs">
-                                    <label class="font-semibold">Import As:</label>
-                                    <select onchange="SmartStockMigration.setEntityType(${fIdx}, this.value)" class="ed-input py-1 px-2 text-xs">
-                                        ${['products', 'sales', 'inventory_snapshot', 'purchases', 'suppliers', 'customers', 'movements'].map(et => `
-                                            <option value="${et}" ${f.entityType === et ? 'selected' : ''}>${et.replace('_', ' ').toUpperCase()}</option>
-                                        `).join('')}
-                                    </select>
-                                </div>
+                <div class="space-y-4">
+                    <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-3 rounded-xl ed-well text-xs">
+                        <div>
+                            <span class="font-semibold block text-on-surface">Import Mode</span>
+                            <span class="text-on-surface-variant text-[11px]">How should products matching an existing SKU be handled?</span>
+                        </div>
+                        <div class="flex items-center gap-1.5 shrink-0">
+                            <button type="button" onclick="SmartStockMigration.setMode('update_existing')"
+                                class="px-2.5 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer transition-all ${migrationState.mode === 'update_existing' ? 'bg-primary text-on-primary border-primary' : 'bg-surface-container border-outline/20 text-on-surface-variant'}">
+                                Update &amp; Add Products
+                            </button>
+                            <button type="button" onclick="SmartStockMigration.setMode('add_new')"
+                                class="px-2.5 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer transition-all ${migrationState.mode === 'add_new' ? 'bg-primary text-on-primary border-primary' : 'bg-surface-container border-outline/20 text-on-surface-variant'}">
+                                Add Only New
+                            </button>
+                        </div>
+                    </div>
+
+                    <div class="border-2 border-dashed border-outline/20 hover:border-primary rounded-2xl p-8 text-center cursor-pointer transition-colors bg-surface-container-low"
+                         onclick="document.getElementById('mig-file-input').click()">
+                        <div class="w-12 h-12 rounded-2xl bg-primary/10 text-primary flex items-center justify-center mx-auto mb-2">
+                            <span class="material-symbols-outlined text-[28px]">upload_file</span>
+                        </div>
+                        <h4 class="font-bold text-base text-on-surface">Select or Drop CSV File</h4>
+                        <p class="text-xs text-on-surface-variant mt-1 max-w-md mx-auto">
+                            Upload your product catalogue, stock inventory, or sales history. Columns like Name, SKU, Price, Cost, and Stock are mapped automatically.
+                        </p>
+                        <input id="mig-file-input" type="file" accept=".csv,text/csv,.xlsx,.xls" class="hidden" onchange="SmartStockMigration.handleFilesSelected(this.files)" />
+                    </div>
+
+                    <div class="pt-2 border-t border-outline/10 flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <div class="flex flex-wrap items-center gap-2">
+                            <span class="text-on-surface-variant">Download Sample Templates:</span>
+                            <button type="button" onclick="SmartStockMigration.downloadSampleTemplate('products')" class="font-semibold text-primary hover:underline">Product Catalogue CSV</button>
+                            <span class="text-outline">•</span>
+                            <button type="button" onclick="SmartStockMigration.downloadSampleTemplate('sales')" class="font-semibold text-primary hover:underline">Historical Sales CSV</button>
+                        </div>
+                    </div>
+                </div>
+            `;
+        } else if (migrationState.step === 2 && migrationState.validation) {
+            const v = migrationState.validation;
+            const c = v.counts || {};
+            const r = v.reconciliation || {};
+            const previewRows = (v.valid_records || []).slice(0, 5);
+            const totalRows = (c.valid || 0) + (c.duplicates || 0) + (c.invalid || 0) + (c.needs_review || 0);
+            const isSales = (v.valid_records || []).some(rec => rec.entity === 'sales');
+
+            bodyHtml = `
+                <div class="space-y-4">
+                    <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-center">
+                        <div class="p-3 rounded-xl ed-well">
+                            <span class="text-[10px] font-semibold uppercase tracking-wider block text-on-surface-variant">Total Rows</span>
+                            <strong class="font-tabular text-xl text-on-surface">${totalRows}</strong>
+                        </div>
+                        <div class="p-3 rounded-xl ed-well">
+                            <span class="text-[10px] font-semibold uppercase tracking-wider block text-on-surface-variant">${isSales ? 'Sales Detected' : 'Ready to Import'}</span>
+                            <strong class="font-tabular text-xl" style="color:var(--status-success);">${c.valid || 0}</strong>
+                        </div>
+                        <div class="p-3 rounded-xl ed-well">
+                            <span class="text-[10px] font-semibold uppercase tracking-wider block text-on-surface-variant">Duplicate / Existing</span>
+                            <strong class="font-tabular text-xl text-on-surface-variant">${c.duplicates || 0}</strong>
+                        </div>
+                        <div class="p-3 rounded-xl ed-well">
+                            <span class="text-[10px] font-semibold uppercase tracking-wider block text-on-surface-variant">Skipped Rows</span>
+                            <strong class="font-tabular text-xl ${c.invalid > 0 ? 'text-red-500' : 'text-on-surface-variant'}">${c.invalid || 0}</strong>
+                        </div>
+                    </div>
+
+                    ${(v.invalid_records && v.invalid_records.length > 0) ? `
+                        <div class="p-3 rounded-xl bg-red-500/10 border border-red-500/30 text-xs text-red-500 space-y-1">
+                            <div class="font-semibold flex items-center gap-1.5">
+                                <span class="material-symbols-outlined text-[16px]">info</span>
+                                <span>${v.invalid_records.length} row(s) skipped due to missing or invalid data:</span>
                             </div>
-                            <div class="overflow-x-auto max-h-64">
+                            <div class="text-[11px] max-h-24 overflow-y-auto space-y-0.5 pl-5">
+                                ${v.invalid_records.slice(0, 5).map(ir => `<div>Row ${ir.row}: ${esc(ir.reason)}</div>`).join('')}
+                                ${v.invalid_records.length > 5 ? `<div>...and ${v.invalid_records.length - 5} more skipped rows.</div>` : ''}
+                            </div>
+                        </div>
+                    ` : ''}
+
+                    ${previewRows.length > 0 ? `
+                        <div class="ed-sheet p-3 space-y-2">
+                            <div class="flex items-center justify-between text-xs">
+                                <span class="font-bold text-on-surface">Data Preview (First ${previewRows.length} Records)</span>
+                                <span class="text-on-surface-variant text-[11px]">${isSales ? 'Sales Ledger' : 'Inventory Catalogue'}</span>
+                            </div>
+                            <div class="overflow-x-auto">
                                 <table class="w-full text-left text-xs border-collapse">
                                     <thead>
-                                        <tr class="border-b ed-rule ed-kicker text-[10px]">
-                                            <th class="py-1.5 pr-3">File Column</th>
-                                            <th class="py-1.5 pr-3">SmartStock Field</th>
-                                            <th class="py-1.5 pr-3">Confidence</th>
-                                            <th class="py-1.5">Sample Values</th>
+                                        <tr class="border-b ed-rule text-[10px] uppercase font-semibold text-on-surface-variant">
+                                            <th class="py-2 pr-3">SKU</th>
+                                            <th class="py-2 pr-3">Product Name</th>
+                                            <th class="py-2 pr-3 text-right">Selling Price</th>
+                                            <th class="py-2 pr-3 text-right">Cost Price</th>
+                                            <th class="py-2 pr-3 text-right">${isSales ? 'Units Sold' : 'Stock'}</th>
+                                            <th class="py-2">Category</th>
                                         </tr>
                                     </thead>
-                                    <tbody class="divide-y" style="border-color:var(--border-hairline);">
-                                        ${(f.analysis?.columns || []).map(col => {
-                                            const curMap = f.mappings[col.original_column] || '';
-                                            const confPct = Math.round((col.confidence || 0) * 100);
+                                    <tbody class="divide-y divide-outline/10 text-[11px]">
+                                        ${previewRows.map(pr => {
+                                            const pName = pr.name || pr.product_name || '—';
+                                            const pPrice = pr.unit_price ?? pr.sale_amount ?? 0;
+                                            const pCost = pr.unit_cost !== null && pr.unit_cost !== undefined ? pr.unit_cost : '—';
+                                            const pStock = pr.stock_on_hand ?? pr.units ?? 0;
+                                            const pCat = pr.category_name || pr.category || 'Groceries & Grains';
                                             return `
                                                 <tr>
-                                                    <td class="py-2 pr-3 font-semibold">${esc(col.original_column)}</td>
-                                                    <td class="py-2 pr-3">
-                                                        <select data-file-idx="${fIdx}" data-col-name="${esc(col.original_column)}" class="mig-col-map-select ed-input py-1 px-2 text-xs w-full max-w-[210px]">
-                                                            ${ALL_CANONICAL_FIELDS.map(cf => `<option value="${cf.value}" ${curMap === cf.value ? 'selected' : ''}>${cf.label}</option>`).join('')}
-                                                        </select>
-                                                    </td>
-                                                    <td class="py-2 pr-3 font-tabular">${confPct > 0 ? `${confPct}%` : 'Manual'}</td>
-                                                    <td class="py-2 truncate max-w-[200px]" style="color:var(--text-secondary);">${esc((col.sample_values || []).join(', '))}</td>
+                                                    <td class="py-2 pr-3 font-mono font-semibold">${esc(pr.sku || 'AUTO')}</td>
+                                                    <td class="py-2 pr-3 font-medium text-on-surface">${esc(pName)}</td>
+                                                    <td class="py-2 pr-3 text-right font-mono">${window.SmartStock ? SmartStock.formatINR(pPrice) : '₹' + pPrice}</td>
+                                                    <td class="py-2 pr-3 text-right font-mono text-on-surface-variant">${pCost !== '—' && window.SmartStock ? SmartStock.formatINR(pCost) : pCost}</td>
+                                                    <td class="py-2 pr-3 text-right font-semibold">${pStock}</td>
+                                                    <td class="py-2 text-on-surface-variant">${esc(pCat)}</td>
                                                 </tr>
                                             `;
                                         }).join('')}
@@ -307,97 +366,72 @@
                                 </table>
                             </div>
                         </div>
-                    `).join('')}
+                    ` : `
+                        <div class="p-6 text-center text-xs text-on-surface-variant ed-sheet">
+                            No valid preview records found. Please check your CSV file format.
+                        </div>
+                    `}
 
-                    <div class="pt-2 border-t ed-rule flex items-center justify-between">
-                        <button type="button" onclick="SmartStockMigration.setStep(1)" class="ed-btn-secondary text-xs">← Back</button>
-                        <button type="button" onclick="SmartStockMigration.runValidation()" class="ed-btn-primary text-xs">Validate &amp; Reconcile →</button>
+                    <div class="pt-3 border-t border-outline/10 flex items-center justify-between gap-3">
+                        <button type="button" onclick="SmartStockMigration.setStep(1)" class="px-4 py-2 rounded-xl ed-btn-secondary text-xs cursor-pointer">
+                            ← Upload Different File
+                        </button>
+                        <button type="button" id="mig-commit-btn" onclick="SmartStockMigration.commitImport()"
+                            ${(c.valid || 0) === 0 ? 'disabled' : ''}
+                            class="px-5 py-2.5 rounded-xl bg-primary text-on-primary font-bold text-xs shadow-md hover:opacity-90 active:scale-95 transition-all flex items-center gap-1.5 cursor-pointer ${(c.valid || 0) === 0 ? 'opacity-50 cursor-not-allowed' : ''}">
+                            <span class="material-symbols-outlined text-[18px]">check_circle</span>
+                            <span>Import Now (${c.valid || 0} Items)</span>
+                        </button>
                     </div>
                 </div>
             `;
-        } else if (migrationState.step === 3 && migrationState.validation) {
-            const v = migrationState.validation;
-            const c = v.counts || {};
-            const r = v.reconciliation || {};
-            const previewRows = (v.valid_records || []).slice(0, 6);
-            bodyHtml = `
-                <div class="space-y-4">
-                    <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                        <div class="ed-well p-3"><span class="ed-kicker block">Valid Ready</span><strong class="font-tabular text-xl" style="color:var(--status-success);">${c.valid || 0}</strong></div>
-                        <div class="ed-well p-3"><span class="ed-kicker block">Needs Review</span><strong class="font-tabular text-xl" style="color:var(--status-warning);">${c.needs_review || 0}</strong></div>
-                        <div class="ed-well p-3"><span class="ed-kicker block">Duplicates Skipped</span><strong class="font-tabular text-xl" style="color:var(--text-secondary);">${c.duplicates || 0}</strong></div>
-                        <div class="ed-well p-3"><span class="ed-kicker block">Invalid Rows</span><strong class="font-tabular text-xl" style="color:var(--status-danger);">${c.invalid || 0}</strong></div>
-                    </div>
-
-                    <div class="ed-sheet p-4 space-y-2 text-xs">
-                        <div class="font-bold">Historical Data Reconciliation Report</div>
-                        <div class="grid grid-cols-1 sm:grid-cols-3 gap-2" style="color:var(--text-secondary);">
-                            <div>Date Coverage: <strong>${esc(r.date_coverage?.start_date || 'N/A')} → ${esc(r.date_coverage?.end_date || 'N/A')}</strong></div>
-                            <div>Historical Revenue: <strong>${window.SmartStock ? SmartStock.formatINR(r.total_historical_revenue || 0) : r.total_historical_revenue}</strong></div>
-                            <div>Units Sold: <strong>${r.total_units_sold || 0} units</strong></div>
-                        </div>
-                        ${(r.unmatched_sales_skus && r.unmatched_sales_skus.length > 0) ? `
-                            <div class="text-[11px]" style="color:var(--status-warning);">Unmatched sales SKUs (will auto-create catalog records if committed): ${esc(r.unmatched_sales_skus.slice(0, 8).join(', '))}</div>
-                        ` : ''}
-                        ${(v.invalid_records && v.invalid_records.length > 0) ? `
-                            <div class="pt-1">
-                                <button type="button" onclick="SmartStockMigration.downloadErrorReport()" class="text-xs font-semibold underline" style="color:var(--status-danger);">Download Invalid Rows Report (${v.invalid_records.length})</button>
-                            </div>
-                        ` : ''}
-                    </div>
-
-                    ${previewRows.length > 0 ? `
-                        <div class="ed-well p-3 text-xs space-y-1.5">
-                            <div class="font-semibold">Sample Transformed Records (${previewRows.length} shown)</div>
-                            <div class="overflow-x-auto">
-                                <table class="w-full text-left text-[11px]">
-                                    <thead><tr class="border-b ed-rule"><th class="py-1 pr-2">Entity</th><th class="py-1 pr-2">SKU</th><th class="py-1 pr-2">Name</th><th class="py-1 pr-2">Price/Amt</th><th class="py-1">Qty/Stock</th></tr></thead>
-                                    <tbody>
-                                        ${previewRows.map(pr => `<tr><td class="py-1 pr-2">${esc(pr.entity)}</td><td class="py-1 pr-2 font-tabular">${esc(pr.sku)}</td><td class="py-1 pr-2">${esc(pr.name || pr.product_name || pr.supplier || '')}</td><td class="py-1 pr-2 font-tabular">${esc(pr.unit_price ?? pr.sale_amount ?? pr.total_amount ?? '—')}</td><td class="py-1 font-tabular">${esc(pr.stock_on_hand ?? pr.units ?? '—')}</td></tr>`).join('')}
-                                    </tbody>
-                                </table>
-                            </div>
-                        </div>
-                    ` : ''}
-
-                    <div class="pt-2 border-t ed-rule flex items-center justify-between">
-                        <button type="button" onclick="SmartStockMigration.setStep(2)" class="ed-btn-secondary text-xs">← Adjust Mappings</button>
-                        <button type="button" onclick="SmartStockMigration.commitImport()" class="ed-btn-primary text-xs">Confirm &amp; Commit Migration →</button>
-                    </div>
-                </div>
-            `;
-        } else if (migrationState.step === 4 && migrationState.commitResult) {
+        } else if (migrationState.step === 3 && migrationState.commitResult) {
             const res = migrationState.commitResult;
             const s = res.summary || {};
             const pm = res.post_migration || {};
+            const totalProds = (s.products_imported || 0) + (s.products_updated || 0);
+
             bodyHtml = `
                 <div class="space-y-4">
-                    <div class="ed-well p-4 flex items-center gap-3" style="border-left:4px solid var(--status-success);">
-                        <span class="material-symbols-outlined text-[28px]" style="color:var(--status-success);">verified</span>
+                    <div class="p-5 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 flex items-center gap-4">
+                        <div class="w-12 h-12 rounded-xl bg-emerald-500/20 text-emerald-500 flex items-center justify-center shrink-0">
+                            <span class="material-symbols-outlined text-[30px]">task_alt</span>
+                        </div>
                         <div>
-                            <h4 class="font-editorial text-lg font-semibold">BUSINESS DATA MIGRATION COMPLETED</h4>
-                            <p class="text-xs" style="color:var(--text-secondary);">Batch ID: <code>${esc(res.batch_id)}</code> • AI Intelligence Initialized</p>
+                            <h4 class="font-bold text-base text-on-surface">Import Complete &amp; Synchronized!</h4>
+                            <p class="text-xs text-on-surface-variant mt-0.5">
+                                All items are now saved to your cloud database and immediately available across Inventory and Point of Sale.
+                            </p>
                         </div>
                     </div>
 
-                    <div class="grid grid-cols-2 sm:grid-cols-3 gap-2.5 text-xs">
-                        <div class="ed-well p-3">Products Imported/Updated: <strong class="block text-base font-tabular">${(s.products_imported || 0) + (s.products_updated || 0)}</strong></div>
-                        <div class="ed-well p-3">Historical Sales Imported: <strong class="block text-base font-tabular">${s.sales_imported || 0}</strong></div>
-                        <div class="ed-well p-3">Purchases Imported: <strong class="block text-base font-tabular">${s.purchases_imported || 0}</strong></div>
-                        <div class="ed-well p-3">Suppliers / Customers: <strong class="block text-base font-tabular">${(s.suppliers_imported || 0)} / ${(s.customers_imported || 0)}</strong></div>
-                        <div class="ed-well p-3">Duplicates Skipped: <strong class="block text-base font-tabular">${s.duplicates_skipped || 0}</strong></div>
-                        <div class="ed-well p-3">Forecast-Ready SKUs: <strong class="block text-base font-tabular">${pm.forecast_ready_skus || 0}</strong></div>
+                    <div class="grid grid-cols-2 sm:grid-cols-3 gap-2.5 text-xs text-center">
+                        <div class="p-3 rounded-xl ed-well">
+                            <span class="text-[10px] font-semibold uppercase tracking-wider block text-on-surface-variant">Products Added / Updated</span>
+                            <strong class="font-tabular text-xl text-primary">${totalProds}</strong>
+                        </div>
+                        <div class="p-3 rounded-xl ed-well">
+                            <span class="text-[10px] font-semibold uppercase tracking-wider block text-on-surface-variant">Historical Sales Logged</span>
+                            <strong class="font-tabular text-xl text-on-surface">${s.sales_imported || 0}</strong>
+                        </div>
+                        <div class="p-3 rounded-xl ed-well">
+                            <span class="text-[10px] font-semibold uppercase tracking-wider block text-on-surface-variant">Duplicates Skipped</span>
+                            <strong class="font-tabular text-xl text-on-surface-variant">${s.duplicates_skipped || 0}</strong>
+                        </div>
                     </div>
 
-                    <div class="ed-sheet p-3.5 text-xs space-y-1" style="color:var(--text-secondary);">
-                        <div><strong>Coverage:</strong> ${esc(pm.historical_coverage?.start || '—')} → ${esc(pm.historical_coverage?.end || '—')}</div>
-                        <div><strong>Total Historical Revenue:</strong> ${window.SmartStock ? SmartStock.formatINR(pm.total_historical_revenue || 0) : pm.total_historical_revenue} • <strong>Inventory Valuation:</strong> ${window.SmartStock ? SmartStock.formatINR(pm.inventory_valuation || 0) : pm.inventory_valuation}</div>
-                        <div><strong>Anomalies Detected &amp; Persisted:</strong> ${pm.anomalies_detected || 0}</div>
-                    </div>
-
-                    <div class="pt-2 border-t ed-rule flex items-center justify-between">
-                        <button type="button" id="mig-rollback-btn" data-batch-id="${esc(res.batch_id)}" class="ed-btn-secondary text-xs" style="color:var(--status-danger);">Rollback This Import</button>
-                        <button type="button" onclick="SmartStockMigration.finishAndReload()" class="ed-btn-primary text-xs">Done &amp; Refresh Store</button>
+                    <div class="pt-3 border-t border-outline/10 flex flex-wrap items-center justify-between gap-2">
+                        <button type="button" id="mig-rollback-btn" data-batch-id="${esc(res.batch_id)}" class="text-xs text-red-500 font-medium hover:underline cursor-pointer">
+                            Undo / Rollback Import
+                        </button>
+                        <div class="flex items-center gap-2">
+                            <button type="button" onclick="window.location.href='07_sales.html'" class="px-4 py-2 rounded-xl ed-btn-secondary text-xs cursor-pointer">
+                                Open POS Register
+                            </button>
+                            <button type="button" onclick="SmartStockMigration.finishAndReload()" class="px-5 py-2 rounded-xl bg-primary text-on-primary font-bold text-xs shadow-sm hover:opacity-90 cursor-pointer">
+                                Done &amp; View Inventory
+                            </button>
+                        </div>
                     </div>
                 </div>
             `;
@@ -406,7 +440,7 @@
         dialog.innerHTML = `
             <div class="p-4 border-b ed-rule flex items-center justify-between shrink-0" style="background:var(--bg-subtle);">
                 <div>
-                    <h3 class="font-editorial text-lg font-semibold">Business Data Import &amp; Migration Center</h3>
+                    <h3 class="font-editorial text-lg font-semibold">Import Inventory &amp; Sales Data</h3>
                     <div class="flex flex-wrap gap-1.5 mt-1.5">${stepperHtml}</div>
                 </div>
                 <button type="button" onclick="SmartStockMigration.close()" class="w-10 h-10 rounded-lg flex items-center justify-center cursor-pointer" style="color:var(--text-secondary);">
@@ -416,14 +450,6 @@
             <div class="p-4 sm:p-5 overflow-y-auto flex-1">${bodyHtml}</div>
         `;
 
-        // Attach safe DOM event listeners (avoids inline HTML attribute entity-decoding XSS)
-        dialog.querySelectorAll('.mig-col-map-select').forEach(sel => {
-            sel.addEventListener('change', (e) => {
-                const fIdx = parseInt(sel.getAttribute('data-file-idx'), 10);
-                const colName = sel.getAttribute('data-col-name') || '';
-                SmartStockMigration.setColumnMapping(fIdx, colName, e.target.value);
-            });
-        });
         const rbBtn = dialog.querySelector('#mig-rollback-btn');
         if (rbBtn) {
             rbBtn.addEventListener('click', () => {
@@ -436,7 +462,15 @@
     const SmartStockMigration = {
         open() {
             const modal = ensureMigrationModal();
-            migrationState = { step: 1, mode: 'initial_migration', files: [], validation: null, commitResult: null };
+            migrationState = {
+                step: 1,
+                mode: 'update_existing',
+                files: [],
+                validation: null,
+                commitResult: null,
+                isProcessing: false,
+                processingMessage: ''
+            };
             renderMigrationModal();
             modal.classList.remove('hidden');
             modal.classList.add('flex');
@@ -462,11 +496,16 @@
         },
         async handleFilesSelected(fileList) {
             if (!fileList || fileList.length === 0) return;
-            for (const file of Array.from(fileList)) {
-                try {
+            migrationState.files = [];
+            migrationState.isProcessing = true;
+            migrationState.processingMessage = 'Reading CSV file and analyzing columns...';
+            renderMigrationModal();
+
+            try {
+                for (const file of Array.from(fileList)) {
                     const sheets = await parseUploadedFile(file);
                     sheets.forEach(s => {
-                        migrationState.files.push({
+                        const fileObj = {
                             fileName: s.fileName,
                             sheetName: s.sheetName,
                             headers: s.headers,
@@ -474,18 +513,26 @@
                             analysis: null,
                             entityType: 'products',
                             mappings: {}
-                        });
+                        };
+                        const hNorm = s.headers.map(h => (h || '').toLowerCase().replace(/[^a-z0-9]/g, ''));
+                        if (hNorm.some(h => h.includes('saledate') || h.includes('sold') || h.includes('linetotal') || h.includes('saleid') || h.includes('billno'))) {
+                            fileObj.entityType = 'sales';
+                        } else if (hNorm.some(h => h.includes('ponumber') || h.includes('purchased'))) {
+                            fileObj.entityType = 'purchases';
+                        }
+                        migrationState.files.push(fileObj);
                     });
-                } catch (err) {
-                    if (window.SmartStock) SmartStock.showToast(err.message || 'Could not parse file', 'error');
                 }
-            }
-            renderMigrationModal();
-        },
-        async goToMapping() {
-            const base = getApiBase();
-            for (const f of migrationState.files) {
-                try {
+
+                if (migrationState.files.length === 0) {
+                    migrationState.isProcessing = false;
+                    renderMigrationModal();
+                    return;
+                }
+
+                // Analyze and auto-map
+                const base = getApiBase();
+                for (const f of migrationState.files) {
                     const resp = await fetch(`${base}/api/v1/user/import/analyze`, {
                         method: 'POST',
                         headers: getHeaders({ 'Content-Type': 'application/json' }),
@@ -498,96 +545,101 @@
                     if (resp.ok) {
                         const data = await resp.json();
                         f.analysis = data;
-                        f.entityType = data.detected_entity_type || 'products';
+                        f.entityType = data.detected_entity_type || f.entityType || 'products';
                         f.mappings = {};
                         (data.columns || []).forEach(c => {
                             if (c.suggested_field) f.mappings[c.original_column] = c.suggested_field;
                         });
                     }
-                } catch (e) {
-                    if (window.SmartStock) SmartStock.showToast('Column analysis failed for ' + f.fileName, 'error');
                 }
+
+                // Automatically validate and prepare Preview
+                migrationState.processingMessage = 'Validating records and preparing preview...';
+                renderMigrationModal();
+
+                const datasets = migrationState.files.map(f => ({
+                    file_name: f.fileName,
+                    sheet_name: f.sheetName,
+                    entity_type: f.entityType,
+                    mappings: f.mappings,
+                    rows: f.rows
+                }));
+
+                const vResp = await fetch(`${base}/api/v1/user/import/validate`, {
+                    method: 'POST',
+                    headers: getHeaders({ 'Content-Type': 'application/json' }),
+                    body: JSON.stringify({ mode: migrationState.mode, datasets })
+                });
+
+                if (vResp.ok) {
+                    migrationState.validation = await vResp.json();
+                    migrationState.step = 2; // Step 2: Preview
+                } else {
+                    const err = await vResp.json().catch(() => ({}));
+                    if (window.SmartStock) SmartStock.showToast(err.detail || 'Validation failed', 'error');
+                }
+            } catch (err) {
+                console.error('File parsing error:', err);
+                if (window.SmartStock) SmartStock.showToast(err.message || 'Could not parse CSV file', 'error');
+            } finally {
+                migrationState.isProcessing = false;
+                renderMigrationModal();
             }
-            migrationState.step = 2;
-            renderMigrationModal();
-        },
-        setEntityType(fileIdx, val) {
-            if (migrationState.files[fileIdx]) {
-                migrationState.files[fileIdx].entityType = val;
-            }
-        },
-        setColumnMapping(fileIdx, origCol, targetField) {
-            if (migrationState.files[fileIdx]) {
-                migrationState.files[fileIdx].mappings[origCol] = targetField;
-            }
-        },
-        async runValidation() {
-            const base = getApiBase();
-            const datasets = migrationState.files.map(f => ({
-                file_name: f.fileName,
-                sheet_name: f.sheetName,
-                entity_type: f.entityType,
-                mappings: f.mappings,
-                rows: f.rows
-            }));
-            const resp = await fetch(`${base}/api/v1/user/import/validate`, {
-                method: 'POST',
-                headers: getHeaders({ 'Content-Type': 'application/json' }),
-                body: JSON.stringify({ mode: migrationState.mode, datasets })
-            });
-            if (!resp.ok) {
-                if (window.SmartStock) SmartStock.showToast('Validation failed on server', 'error');
-                return;
-            }
-            migrationState.validation = await resp.json();
-            migrationState.step = 3;
-            renderMigrationModal();
-        },
-        downloadErrorReport() {
-            const errs = migrationState.validation?.invalid_records || [];
-            if (errs.length === 0) return;
-            const csvCell = (v) => `"${neutralizeFormula(v).replace(/"/g, '""')}"`;
-            const lines = ['file,row,entity,sku,reason'];
-            errs.forEach(e => {
-                lines.push([csvCell(e.file), csvCell(e.row), csvCell(e.entity), csvCell(e.sku), csvCell(e.reason)].join(','));
-            });
-            const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
-            const a = document.createElement('a');
-            a.href = URL.createObjectURL(blob);
-            a.download = 'smartstock_import_errors.csv';
-            a.click();
         },
         async commitImport() {
             const v = migrationState.validation;
             if (!v) return;
             const allToCommit = (v.valid_records || []).concat(v.review_records || []);
             if (allToCommit.length === 0) {
-                if (window.SmartStock) SmartStock.showToast('No valid records to commit', 'error');
+                if (window.SmartStock) SmartStock.showToast('No valid records to import', 'error');
                 return;
             }
+
+            const btn = document.getElementById('mig-commit-btn');
+            if (btn) {
+                btn.disabled = true;
+                btn.innerHTML = '<span class="material-symbols-outlined text-[16px] animate-spin inline-block align-middle mr-1">progress_activity</span> Importing...';
+            }
+
             const base = getApiBase();
-            const resp = await fetch(`${base}/api/v1/user/import/commit`, {
-                method: 'POST',
-                headers: getHeaders({ 'Content-Type': 'application/json' }),
-                body: JSON.stringify({
-                    mode: migrationState.mode,
-                    file_names: migrationState.files.map(f => f.fileName),
-                    validation_counts: v.counts || {},
-                    records: allToCommit
-                })
-            });
-            if (!resp.ok) {
-                const err = await resp.json().catch(() => ({}));
-                if (window.SmartStock) SmartStock.showToast(err.detail || 'Migration commit failed', 'error');
-                return;
+            try {
+                const resp = await fetch(`${base}/api/v1/user/import/commit`, {
+                    method: 'POST',
+                    headers: getHeaders({ 'Content-Type': 'application/json' }),
+                    body: JSON.stringify({
+                        mode: migrationState.mode,
+                        file_names: migrationState.files.map(f => f.fileName),
+                        validation_counts: v.counts || {},
+                        records: allToCommit
+                    })
+                });
+
+                if (!resp.ok) {
+                    const err = await resp.json().catch(() => ({}));
+                    throw new Error(err.detail || 'Import commit failed on server');
+                }
+
+                migrationState.commitResult = await resp.json();
+                migrationState.step = 3; // Step 3: Complete
+
+                if (window.SmartStock) {
+                    // Invalidate caches so Supabase and local UI are updated immediately
+                    SmartStock._cachedProducts = null;
+                    window.SmartStockCatalogCache = null;
+                    await SmartStock.syncSalesFromBackend();
+                    await SmartStock.getProducts();
+                    await SmartStock.bindLivePageData();
+                }
+                renderMigrationModal();
+            } catch (err) {
+                console.error('Import error:', err);
+                if (window.SmartStock) SmartStock.showToast(err.message || 'Import failed', 'error');
+            } finally {
+                if (btn) {
+                    btn.disabled = false;
+                    btn.innerHTML = 'Import Now';
+                }
             }
-            migrationState.commitResult = await resp.json();
-            migrationState.step = 4;
-            if (window.SmartStock) {
-                await SmartStock.syncSalesFromBackend();
-                await SmartStock.getProducts();
-            }
-            renderMigrationModal();
         },
         async rollbackBatch(batchId) {
             const base = getApiBase();
@@ -603,8 +655,19 @@
         async finishAndReload() {
             this.close();
             if (window.SmartStock) {
+                SmartStock._cachedProducts = null;
+                window.SmartStockCatalogCache = null;
+                SmartStock.currentInventoryFilter = 'all';
+                SmartStock.currentCategoryFilter = 'all';
+                try { localStorage.setItem('smartstock_inventory_filter', 'all'); } catch (e) {}
                 await SmartStock.syncSalesFromBackend();
+                const fresh = await SmartStock.getProducts();
                 await SmartStock.bindLivePageData();
+                document.dispatchEvent(new CustomEvent('smartstock:catalog-updated', { detail: { products: fresh } }));
+            }
+            const currentScreen = (window.location && window.location.pathname) ? window.location.pathname.split('/').pop() : '';
+            if (currentScreen !== '03_inventory.html') {
+                window.location.href = '03_inventory.html';
             }
         },
         downloadSampleTemplate,

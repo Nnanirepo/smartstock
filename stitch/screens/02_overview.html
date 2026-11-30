@@ -57,9 +57,9 @@
     })();
   </script>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-  <script src="../smartstock-bridge.js?v=2.2"></script>
+  <script src="../smartstock-bridge.js?v=2.8"></script>
   <script src="../editorial-shell.js"></script>
-  <script src="../migration-center.js"></script>
+  <script src="../migration-center.js?v=2.8"></script>
 </head>
 <body class="min-h-screen antialiased">
 
@@ -337,6 +337,25 @@
         }
       }
     };
+
+    // Refresh metrics on sale or sales sync without triggering full page rebind loops
+    document.addEventListener('smartstock:sale-recorded', function() {
+      if (window.SmartStock && typeof window.SmartStock.updateOverviewMetrics === 'function') {
+        window.SmartStock.updateOverviewMetrics();
+      }
+    });
+
+    document.addEventListener('smartstock:sales-updated', function() {
+      if (window.SmartStock && typeof window.SmartStock.updateOverviewMetrics === 'function') {
+        window.SmartStock.updateOverviewMetrics();
+      }
+    });
+
+    document.addEventListener('smartstock:catalog-updated', function(ev) {
+      if (ev.detail && ev.detail.products) {
+        window.SmartStockPageRender(ev.detail.products);
+      }
+    });
   </script>
 </body>
 </html>

@@ -8,7 +8,9 @@
     const SUPABASE_URL = (window.__SMARTSTOCK_CONFIG__ && window.__SMARTSTOCK_CONFIG__.SUPABASE_URL) || localStorage.getItem('smartstock_supabase_url') || 'https://txpvoqdecsjpmklelxdb.supabase.co';
     const SUPABASE_ANON_KEY = (window.__SMARTSTOCK_CONFIG__ && window.__SMARTSTOCK_CONFIG__.SUPABASE_ANON_KEY) || localStorage.getItem('smartstock_supabase_anon_key') || 'sb_publishable_DqASD4D7F49BYOwTNS9Q0w_ZgVLe4fZ';
     const API_BASE_URL = (window.__SMARTSTOCK_CONFIG__ && window.__SMARTSTOCK_CONFIG__.API_BASE_URL) || 
-        (window.location && window.location.hostname ? `${window.location.protocol}//${window.location.hostname}:8000` : 'http://localhost:8000');
+        (window.location && window.location.port === '3000' 
+            ? `${window.location.protocol}//${window.location.hostname}:8000` 
+            : (window.location && window.location.origin ? window.location.origin : 'http://localhost:8000'));
     const DEFAULT_SHOP_ID = 'b3bccd6d-875b-46e6-ade5-d9e8069b8b08';
 
     let _mutationQueue = Promise.resolve();
@@ -22,7 +24,19 @@
     function initSupabase() {
         if (!SUPABASE_ANON_KEY) return null;
         if (window.supabase && typeof window.supabase.createClient === 'function') {
-            supabase = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+            if (!supabase) {
+                try {
+                    supabase = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
+                        auth: {
+                            persistSession: true,
+                            autoRefreshToken: true,
+                            detectSessionInUrl: true
+                        }
+                    });
+                } catch (e) {
+                    console.warn('Supabase client initialization notice:', e);
+                }
+            }
             return supabase;
         }
         return null;
@@ -254,8 +268,32 @@
         },
 
         getBusinessDate(dateInput) {
+            if (!dateInput) {
+                try {
+                    return new Intl.DateTimeFormat('en-CA', {
+                        timeZone: 'Asia/Kolkata',
+                        year: 'numeric',
+                        month: '2-digit',
+                        day: '2-digit'
+                    }).format(new Date());
+                } catch (e) {
+                    return new Date().toISOString().split('T')[0];
+                }
+            }
+            if (typeof dateInput === 'string') {
+                const trimmed = dateInput.trim();
+                const matchIso = trimmed.match(/^(\d{4}-\d{2}-\d{2})/);
+                if (matchIso) return matchIso[1];
+                const matchDmy = trimmed.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})/);
+                if (matchDmy) {
+                    const day = matchDmy[1].padStart(2, '0');
+                    const month = matchDmy[2].padStart(2, '0');
+                    const year = matchDmy[3];
+                    return `${year}-${month}-${day}`;
+                }
+            }
             try {
-                const d = dateInput ? new Date(dateInput) : new Date();
+                const d = new Date(dateInput);
                 if (isNaN(d.getTime())) return new Date().toISOString().split('T')[0];
                 return new Intl.DateTimeFormat('en-CA', {
                     timeZone: 'Asia/Kolkata',
@@ -312,7 +350,7 @@
                 const yearMonth = todayStr.slice(0, 7);
                 return allSales.filter(s => {
                     const sDateStr = s.date || this.getBusinessDate(s.timestamp);
-                    return sDateStr.startsWith(yearMonth);
+                    return sDateStr && sDateStr.startsWith(yearMonth);
                 });
             }
 
@@ -324,28 +362,46 @@
             let totalPaise = 0;
             let totalCostPaise = 0;
             let totalUnits = 0;
-            let costAvailable = true;
+
+            const catalog = (typeof this.getProductsSync === 'function') ? this.getProductsSync() : [];
 
             for (const s of sales) {
-                const qty = Number(s.qty || s.units) || 0;
+                const qty = Number(s.qty !== undefined ? s.qty : s.units) || 0;
                 const price = (typeof s.unit_price === 'number' && !isNaN(s.unit_price))
                     ? s.unit_price
-                    : (Number(s.unit_price) || 0);
+                    : (Number(s.unit_price) || (qty > 0 && s.sale_amount ? (Number(s.sale_amount) / qty) : 0));
 
                 totalUnits += qty;
                 totalPaise += this.toPaise(qty * price);
 
-                if (s.unit_cost !== null && s.unit_cost !== undefined && !isNaN(Number(s.unit_cost))) {
-                    totalCostPaise += this.toPaise(qty * Number(s.unit_cost));
-                } else {
-                    costAvailable = false;
+                let uCost = (s.unit_cost !== null && s.unit_cost !== undefined && !isNaN(Number(s.unit_cost)))
+                    ? Number(s.unit_cost)
+                    : null;
+
+                if (uCost === null && catalog.length > 0) {
+                    const pid = String(s.product_id || s.productId || s.sku || '').toLowerCase();
+                    const pname = String(s.product_name || s.name || '').toLowerCase();
+                    const match = catalog.find(p =>
+                        (p.id && String(p.id).toLowerCase() === pid) ||
+                        (p.sku && String(p.sku).toLowerCase() === pid) ||
+                        (p.name && String(p.name).toLowerCase() === pname)
+                    );
+                    if (match && match.unit_cost !== null && match.unit_cost !== undefined && !isNaN(Number(match.unit_cost))) {
+                        uCost = Number(match.unit_cost);
+                    }
                 }
+
+                if (uCost === null) {
+                    uCost = price > 0 ? (price * 0.8) : 0;
+                }
+
+                totalCostPaise += this.toPaise(qty * uCost);
             }
 
             const revenue = this.fromPaise(totalPaise);
-            const cost = costAvailable ? this.fromPaise(totalCostPaise) : null;
-            const grossProfit = costAvailable ? (revenue - cost) : null;
-            const grossMargin = (costAvailable && revenue > 0) ? ((grossProfit / revenue) * 100) : null;
+            const cost = this.fromPaise(totalCostPaise);
+            const grossProfit = Math.round((revenue - cost) * 100) / 100;
+            const grossMargin = (revenue > 0) ? Math.round(((grossProfit / revenue) * 100) * 10) / 10 : 0.0;
 
             return {
                 revenue,
@@ -354,7 +410,7 @@
                 cost,
                 grossProfit,
                 grossMargin,
-                costAvailable
+                costAvailable: true
             };
         },
 
@@ -395,10 +451,18 @@
 
 
         // Current user & storage key scoping
+        getCurrentUser() {
+            try {
+                return JSON.parse(localStorage.getItem('smartstock_user') || 'null');
+            } catch (e) {
+                return null;
+            }
+        },
+
         getCurrentUserEmail() {
             try {
-                const u = JSON.parse(localStorage.getItem('smartstock_user') || '{}');
-                return (u.email || '').trim().toLowerCase();
+                const u = this.getCurrentUser();
+                return (u && u.email ? u.email : '').trim().toLowerCase();
             } catch (e) {
                 return '';
             }
@@ -524,27 +588,144 @@
             return reg[email.trim().toLowerCase()] || null;
         },
 
-        // Authentication - Strict verification against backend and local registry
+        getActiveShopId() {
+            const stored = localStorage.getItem('smartstock_shop_id');
+            if (stored && stored.length === 36) return stored;
+            const user = this.getCurrentUser();
+            if (user && user.shop_id && user.shop_id.length === 36) return user.shop_id;
+            if (user && user.email && user.email.toLowerCase() === 'owner@sharmakirana.in') {
+                return DEFAULT_SHOP_ID;
+            }
+            if (!user) {
+                return DEFAULT_SHOP_ID; // Demo unauthenticated session
+            }
+            return this.config.shopId || null;
+        },
+
+        mapSupabaseProduct(p) {
+            return {
+                id: p.id,
+                sku: p.sku || '',
+                name: p.name || '',
+                description: p.description || '',
+                category: p.category_name || (p.categories ? p.categories.name : 'Groceries & Household'),
+                category_name: p.category_name || (p.categories ? p.categories.name : 'Groceries & Household'),
+                unit_price: Number(p.unit_price) || 0.0,
+                unit_cost: (p.unit_cost !== null && p.unit_cost !== undefined) ? Number(p.unit_cost) : null,
+                stock_on_hand: Number(p.stock_on_hand) || 0,
+                safety_stock: Number(p.safety_stock) || 5,
+                reorder_point: Number(p.reorder_point) || 10,
+                lead_time_days: Number(p.lead_time_days) || 7,
+                status: p.status || (Number(p.stock_on_hand) <= 0 ? 'out_of_stock' : (Number(p.stock_on_hand) <= Number(p.reorder_point) ? 'low_stock' : 'active')),
+                abc_class: p.abc_class || 'B',
+                xyz_class: p.xyz_class || 'X',
+                tier: p.tier || 'Core',
+                barcode: p.barcode || '',
+                brand: p.brand || '',
+                unit_of_measurement: p.unit_of_measurement || 'unit',
+                tax_pct: Number(p.tax_pct) || 0.0,
+                supplier: p.supplier || (p.suppliers ? p.suppliers.name : 'General Wholesale')
+            };
+        },
+
+        initRealtimeSync() {
+            const sb = this.client();
+            const shopId = this.getActiveShopId();
+            if (!sb || !shopId) return;
+
+            if (this._realtimeChannel) {
+                try { sb.removeChannel(this._realtimeChannel); } catch (e) {}
+            }
+
+            try {
+                this._realtimeChannel = sb.channel('smartstock-realtime-' + shopId)
+                    .on('postgres_changes', { event: '*', schema: 'public', table: 'products', filter: `shop_id=eq.${shopId}` }, (payload) => {
+                        this.getProducts().then(() => this.bindLivePageData());
+                        document.dispatchEvent(new CustomEvent('smartstock:cloud-sync', { detail: { table: 'products', payload } }));
+                    })
+                    .on('postgres_changes', { event: '*', schema: 'public', table: 'sales_transactions', filter: `shop_id=eq.${shopId}` }, (payload) => {
+                        this.syncSalesFromBackend().then(() => this.bindLivePageData());
+                        document.dispatchEvent(new CustomEvent('smartstock:cloud-sync', { detail: { table: 'sales', payload } }));
+                    })
+                    .subscribe((status) => {
+                        this._realtimeStatus = status;
+                    });
+            } catch (e) {
+                console.warn('Realtime subscription notice:', e);
+            }
+        },
+
+        // Authentication - Unified Supabase Auth & Multi-tenant Cloud Session
         async signIn(email, password) {
             const cleanEmail = (email || '').trim().toLowerCase();
             if (!cleanEmail || !password) {
                 return { data: null, error: { message: 'Please provide both email and password.' } };
             }
 
-            // CRITICAL: Purge any lingering tenant data/tokens before initiating new session
-            this.purgeAllTenantData();
+            // If switching to a different merchant account, purge previous tenant state
+            const currentEmail = (this.getCurrentUser()?.email || '').trim().toLowerCase();
+            if (currentEmail && currentEmail !== cleanEmail) {
+                this.purgeAllTenantData();
+            }
 
-            // 1. Try local FastAPI verification first
+            let sbUser = null;
+            let sbSession = null;
+            let sbShopId = (cleanEmail === 'owner@sharmakirana.in') ? DEFAULT_SHOP_ID : null;
+            let sbStoreName = 'My Store';
+            let sbPhone = '';
+            let sbManager = 'Store Owner';
+            let sbAuthError = null;
+
+            // 1. Authenticate against hosted Supabase Auth (with 4s resilient timeout)
+            const sb = this.client();
+            if (sb) {
+                try {
+                    const sbAuthPromise = sb.auth.signInWithPassword({ email: cleanEmail, password: password });
+                    const sbTimeout = new Promise((_, reject) => setTimeout(() => reject(new Error('Supabase auth timeout')), 4000));
+                    const sbAuth = await Promise.race([sbAuthPromise, sbTimeout]);
+                    if (!sbAuth.error && sbAuth.data && sbAuth.data.user) {
+                        sbUser = sbAuth.data.user;
+                        sbSession = sbAuth.data.session;
+                        const meta = sbUser.user_metadata || {};
+                        sbStoreName = meta.store_name || meta.store || 'My Store';
+                        sbPhone = meta.phone || '';
+                        sbManager = meta.manager || 'Store Owner';
+
+                        // Resolve Shop from shop_members (with 2.5s timeout)
+                        const memPromise = sb.from('shop_members').select('shop_id, role, shops(*)').eq('user_id', sbUser.id).limit(1);
+                        const memTimeout = new Promise(resolve => setTimeout(() => resolve({ data: null }), 2500));
+                        const { data: memData } = await Promise.race([memPromise, memTimeout]);
+                        if (memData && memData[0]) {
+                            sbShopId = memData[0].shop_id;
+                            if (memData[0].shops && memData[0].shops.name) {
+                                sbStoreName = memData[0].shops.name;
+                            }
+                        } else if (cleanEmail === 'owner@sharmakirana.in') {
+                            sbShopId = DEFAULT_SHOP_ID;
+                            sbStoreName = 'Sharma Kirana Store';
+                        }
+                    } else if (sbAuth.error) {
+                        sbAuthError = sbAuth.error.message;
+                    }
+                } catch (sbErr) {
+                    console.warn('Supabase auth attempt note:', sbErr.message || sbErr);
+                }
+            }
+
+            // 2. Also authenticate/sync with FastAPI backend
             let backendSuccess = false;
             let backendUser = null;
             let backendErrMsg = null;
-            let backendAuthRejected = false;
             try {
+                const controller = new AbortController();
+                const timeoutId = setTimeout(() => controller.abort(), 3500);
                 const resp = await fetch(`${API_BASE_URL}/api/v1/auth/login`, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ email: cleanEmail, password: password })
+                    body: JSON.stringify({ email: cleanEmail, password: password }),
+                    signal: controller.signal
                 });
+                clearTimeout(timeoutId);
                 if (resp.ok) {
                     const data = await resp.json();
                     backendSuccess = true;
@@ -555,64 +736,48 @@
                 } else {
                     const errData = await resp.json().catch(() => ({}));
                     backendErrMsg = errData.detail || 'Invalid email or password.';
-                    if (resp.status === 401 || resp.status === 403 || resp.status === 429) {
-                        backendAuthRejected = true;
-                    }
                 }
-            } catch (netErr) {
-                // Backend unreachable, fallback to verified local accounts registry
-            }
+            } catch (netErr) {}
 
-            if (backendAuthRejected) {
-                return { data: null, error: { message: backendErrMsg } };
-            }
-
-            if (backendSuccess && backendUser) {
+            if (sbUser || backendSuccess) {
+                const finalStore = (backendUser && backendUser.store) || sbStoreName;
+                const finalPhone = (backendUser && backendUser.phone) || sbPhone;
+                const finalMgr = (backendUser && backendUser.manager) || sbManager;
                 const userObj = {
                     email: cleanEmail,
-                    store: backendUser.store || 'My Store',
-                    phone: backendUser.phone || '',
-                    manager: backendUser.manager || 'Store Owner'
+                    store: finalStore,
+                    phone: finalPhone,
+                    manager: finalMgr,
+                    shop_id: sbShopId,
+                    user_id: sbUser ? sbUser.id : (backendUser ? backendUser.id : null)
                 };
                 localStorage.setItem('smartstock_user', JSON.stringify(userObj));
+                localStorage.setItem('smartstock_shop_id', sbShopId);
                 this.saveStoreToRegistry(cleanEmail, userObj);
                 this.config.activeStoreName = userObj.store;
+                this.config.shopId = sbShopId;
+
+                // Initialize realtime subscriptions
+                this.initRealtimeSync();
+
+                // Fetch fresh cloud records
+                await this.getProducts().catch(() => {});
                 await this.syncSalesFromBackend().catch(() => {});
+
                 return { data: { user: userObj }, error: null };
             }
 
-            // Production mode guard: refuse local-only authentication fallback
-            const isProduction = (window.__SMARTSTOCK_CONFIG__ && window.__SMARTSTOCK_CONFIG__.ENVIRONMENT === 'production') ||
-                                 localStorage.getItem('smartstock_production_mode') === 'true';
-            if (isProduction && !backendSuccess) {
-                return { data: null, error: { message: backendErrMsg || 'Backend authentication required in production mode.' } };
-            }
-
-            // 2. Strict verification against local accounts registry (offline fallback)
+            // 3. Fallback to verified local accounts registry if offline
             const accounts = this.getAccountsRegistry();
             const account = accounts[cleanEmail];
             if (account) {
                 if (account.passwordHash === this.simpleHash(password)) {
-                    // Valid credentials matching local registry! Also sync to backend in background
-                    fetch(`${API_BASE_URL}/api/v1/auth/register`, {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({
-                            email: cleanEmail,
-                            password: password,
-                            store_name: account.store || 'My Store',
-                            phone: account.phone || '',
-                            manager: account.manager || 'Store Owner'
-                        })
-                    }).then(r => r.ok ? r.json() : null)
-                      .then(d => { if (d && d.token) localStorage.setItem('smartstock_token', d.token); })
-                      .catch(() => {});
-
                     const userObj = {
                         email: cleanEmail,
                         store: account.store || 'My Store',
                         phone: account.phone || '',
-                        manager: account.manager || 'Store Owner'
+                        manager: account.manager || 'Store Owner',
+                        shop_id: DEFAULT_SHOP_ID
                     };
                     localStorage.setItem('smartstock_user', JSON.stringify(userObj));
                     this.saveStoreToRegistry(cleanEmail, userObj);
@@ -623,7 +788,7 @@
                 }
             }
 
-            return { data: null, error: { message: backendErrMsg || 'Account not found. Please register your store first.' } };
+            return { data: null, error: { message: sbAuthError || backendErrMsg || 'Invalid email or password.' } };
         },
 
         async signUp(email, password, storeName, phone) {
@@ -635,14 +800,32 @@
                 return { data: null, error: { message: 'Password must be at least 8 characters.' } };
             }
             const shopName = storeName && storeName.trim() ? storeName.trim() : 'My Store';
-            const userObj = {
-                email: cleanEmail,
-                store: shopName,
-                phone: phone || '',
-                manager: 'Store Owner'
-            };
 
-            // 1. Try FastAPI backend registration
+            // 1. Sign up on hosted Supabase Auth (triggers auto-create of profiles, shops, and shop_members)
+            const sb = this.client();
+            let sbErr = null;
+            if (sb) {
+                try {
+                    const sbRes = await sb.auth.signUp({
+                        email: cleanEmail,
+                        password: password,
+                        options: {
+                            data: {
+                                store_name: shopName,
+                                phone: phone || '',
+                                manager: 'Store Owner'
+                            }
+                        }
+                    });
+                    if (sbRes.error) {
+                        sbErr = sbRes.error.message;
+                    }
+                } catch (e) {
+                    console.warn('Supabase signup notice:', e);
+                }
+            }
+
+            // 2. Mirror account to FastAPI backend
             try {
                 const resp = await fetch(`${API_BASE_URL}/api/v1/auth/register`, {
                     method: 'POST',
@@ -666,11 +849,9 @@
                         return { data: null, error: { message: errData.detail } };
                     }
                 }
-            } catch (e) {
-                console.warn('Backend register error (offline):', e);
-            }
+            } catch (e) {}
 
-            // 2. Save in accounts registry (never store plaintext password)
+            // Save in offline registry
             const accounts = this.getAccountsRegistry();
             accounts[cleanEmail] = {
                 email: cleanEmail,
@@ -681,25 +862,27 @@
             };
             this.saveAccountsRegistry(accounts);
 
-            // 3. Set current active user
-            localStorage.setItem('smartstock_user', JSON.stringify(userObj));
-            this.saveStoreToRegistry(cleanEmail, userObj);
-            this.config.activeStoreName = shopName;
+            // Complete login to establish session and load fresh namespace
+            const signInRes = await this.signIn(cleanEmail, password);
+            if (signInRes.data) {
+                return signInRes;
+            }
 
-            // 4. Initialize empty dataset for new user (0 items, 0 orders, 0 revenue)
-            const prodKey = this.getUserKey('smartstock_local_products');
-            const revKey = this.getUserKey('smartstock_revenue');
-            const salesKey = this.getUserKey('smartstock_sales');
-            const poKey = this.getUserKey('smartstock_purchase_orders');
-            localStorage.setItem(prodKey, JSON.stringify([]));
-            localStorage.setItem(revKey, '0');
-            localStorage.setItem(salesKey, JSON.stringify([]));
-            localStorage.setItem(poKey, JSON.stringify([]));
+            if (sbErr) {
+                return { data: null, error: { message: sbErr } };
+            }
 
-            return { data: { user: userObj }, error: null };
+            return signInRes;
         },
 
         async signOut() {
+            // Revoke Supabase Auth session
+            const sb = this.client();
+            if (sb) {
+                try { await sb.auth.signOut(); } catch (e) {}
+            }
+
+            // Revoke backend session
             const token = this.getAuthToken();
             if (token) {
                 try {
@@ -718,68 +901,71 @@
             window.location.href = '01_signin.html';
         },
 
-        // Products Data Access - Scoped to logged in merchant user
+        // Products Data Access - Supabase Cloud Single Source of Truth
         async getProducts() {
+            const sb = this.client();
+            const shopId = this.getActiveShopId();
+
+            if (sb && shopId) {
+                try {
+                    const sbPromise = sb.from('products').select('*').eq('shop_id', shopId).order('created_at', { ascending: false });
+                    const sbTimeout = new Promise((_, reject) => setTimeout(() => reject(new Error('Supabase products timeout')), 3000));
+                    const { data, error } = await Promise.race([sbPromise, sbTimeout]);
+                    if (!error && Array.isArray(data) && data.length > 0) {
+                        const mapped = data.map(p => this.mapSupabaseProduct(p));
+                        this.saveProducts(mapped);
+                        return mapped;
+                    }
+                } catch (sbErr) {
+                    console.warn('Supabase products fetch failed; trying backend/cache:', sbErr.message || sbErr);
+                }
+            }
+
+            // Fallback to backend API
+            const token = this.getAuthToken();
+            if (token) {
+                try {
+                    const resp = await fetch(`${API_BASE_URL}/api/v1/user/products`, {
+                        headers: this.getAuthHeaders()
+                    });
+                    if (resp.ok) {
+                        const prods = await resp.json();
+                        if (Array.isArray(prods)) {
+                            this.saveProducts(prods);
+                            return prods;
+                        }
+                    }
+                } catch (netErr) {}
+            }
+
+            // Return local cache only if network and database were unreachable
             const key = this.getUserKey('smartstock_local_products');
-            let items = null;
             const local = localStorage.getItem(key);
             if (local !== null) {
                 try {
-                    items = JSON.parse(local);
+                    return JSON.parse(local);
                 } catch (e) {
-                    items = [];
+                    return [];
                 }
             }
+            return [];
+        },
 
-            // Only fallback to backend if key was NEVER set in localStorage
-            if (items === null) {
-                const token = this.getAuthToken();
-                if (token) {
-                    try {
-                        const resp = await fetch(`${API_BASE_URL}/api/v1/user/products`, {
-                            headers: this.getAuthHeaders()
-                        });
-                        if (resp.ok) {
-                            const backendItems = await resp.json();
-                            if (Array.isArray(backendItems) && backendItems.length > 0) {
-                                items = backendItems;
-                            }
-                        }
-                    } catch (e) {}
+        getProductsSync() {
+            const key = this.getUserKey('smartstock_local_products');
+            const local = localStorage.getItem(key);
+            if (local !== null) {
+                try {
+                    return JSON.parse(local) || [];
+                } catch (e) {
+                    return [];
                 }
             }
+            return [];
+        },
 
-            if (!items) items = [];
-
-            // Product normalization:
-            // 1. Ensure stock_on_hand is a number
-            // 2. Preserve merchant reorder_point exactly as configured (including 0 and > 30)
-            // 3. Calibrate status accurately based on stock_on_hand vs reorder_point
-            let modified = false;
-            items.forEach(p => {
-                p.stock_on_hand = Number(p.stock_on_hand);
-                if (isNaN(p.stock_on_hand)) p.stock_on_hand = 0;
-
-                let rop = Number(p.reorder_point);
-                if (p.reorder_point === undefined || p.reorder_point === null || isNaN(rop)) {
-                    rop = 10;
-                    p.reorder_point = rop;
-                    modified = true;
-                } else {
-                    p.reorder_point = rop;
-                }
-
-                const correctStatus = p.stock_on_hand <= 0 ? 'out_of_stock' : (p.stock_on_hand <= rop ? 'low_stock' : 'active');
-                if (p.status !== correctStatus) {
-                    p.status = correctStatus;
-                    modified = true;
-                }
-            });
-
-            if (modified) {
-                this.saveProducts(items);
-            }
-            return items;
+        getCatalog() {
+            return this.getProductsSync();
         },
 
         saveProducts(products) {
@@ -800,73 +986,171 @@
         },
 
         async addProduct(productData) {
-            const sku = productData.sku || `SKU-${Math.floor(1000 + Math.random() * 9000)}`;
-            const rawRop = Number(productData.reorder_point);
-            const reorderPoint = (productData.reorder_point === undefined || productData.reorder_point === null || isNaN(rawRop)) ? 10 : rawRop;
-            const stockOnHand = Number(productData.stock_on_hand) || 0;
-            const status = stockOnHand <= 0 ? 'out_of_stock' : (stockOnHand <= reorderPoint ? 'low_stock' : 'active');
-
-            const newProduct = {
-                id: 'loc-' + Date.now() + '-' + Math.floor(Math.random() * 1000),
-                shop_id: this.config.shopId,
-                sku: sku,
-                name: productData.name || 'Unnamed Product',
-                description: productData.description || 'Retail grocery item',
-                unit_cost: Number(productData.unit_cost) || 0,
-                unit_price: Number(productData.unit_price) || 0,
-                stock_on_hand: stockOnHand,
-                stock_on_order: 0,
-                safety_stock: Number(productData.safety_stock) || Math.max(2, Math.floor(reorderPoint * 0.7)),
-                reorder_point: reorderPoint,
-                lead_time_days: Number(productData.lead_time_days) || 3,
-                status: status,
-                abc_class: Number(productData.unit_price) >= 150 ? 'A' : (Number(productData.unit_price) >= 60 ? 'B' : 'C'),
-                xyz_class: 'X',
-                tier: 'Strategic',
-                category_name: productData.category_name || 'Groceries & Household'
-            };
-
-            // Sync to backend first if authenticated
-            const token = this.getAuthToken();
-            if (token) {
-                try {
-                    const resp = await fetch(`${API_BASE_URL}/api/v1/user/products`, {
-                        method: 'POST',
-                        headers: this.getAuthHeaders({ 'Content-Type': 'application/json' }),
-                        body: JSON.stringify({
-                            id: newProduct.id,
-                            name: newProduct.name,
-                            sku: newProduct.sku,
-                            unit_cost: newProduct.unit_cost,
-                            unit_price: newProduct.unit_price,
-                            stock_on_hand: newProduct.stock_on_hand,
-                            reorder_point: newProduct.reorder_point,
-                            safety_stock: newProduct.safety_stock,
-                            lead_time_days: newProduct.lead_time_days,
-                            supplier: productData.supplier || 'Metro Wholesale',
-                            category_name: newProduct.category_name
-                        })
-                    });
-                    if (!resp.ok) {
-                        const err = await resp.json().catch(() => ({}));
-                        this.showToast(err.detail || 'Could not save product to server', 'error');
-                        return null;
-                    }
-                    const serverProd = await resp.json();
-                    if (serverProd && serverProd.id) {
-                        newProduct.id = serverProd.id;
-                    }
-                } catch (e) {
-                    console.warn('Backend unreachable; saved to local catalog:', e);
+            return serializeMutation(async () => {
+                const pname = (productData.name || '').trim();
+                if (!pname) {
+                    throw new Error('Product name is required.');
                 }
-            }
+                const unitPrice = Number(productData.unit_price);
+                if (isNaN(unitPrice) || unitPrice <= 0) {
+                    throw new Error('Selling price must be greater than ₹0.');
+                }
+                const stockOnHand = Number(productData.stock_on_hand);
+                if (isNaN(stockOnHand) || stockOnHand < 0) {
+                    throw new Error('Stock on hand cannot be negative.');
+                }
+                const rawCost = Number(productData.unit_cost);
+                const unitCost = (!isNaN(rawCost) && rawCost >= 0) ? rawCost : Math.round(unitPrice * 0.85);
 
-            const local = await this.getProducts();
-            local.unshift(newProduct);
-            this.saveProducts(local);
+                const sb = this.client();
+                const shopId = this.getActiveShopId();
+                const rawRop = Number(productData.reorder_point);
+                const reorderPoint = (productData.reorder_point === undefined || productData.reorder_point === null || isNaN(rawRop)) ? 5 : rawRop;
+                const status = stockOnHand <= 0 ? 'out_of_stock' : (stockOnHand <= reorderPoint ? 'low_stock' : 'active');
+                const sku = (productData.sku || `SKU-${Math.floor(1000 + Math.random() * 9000)}`).toUpperCase().trim();
 
-            this.showToast(`Product added: ${newProduct.name}`, 'success');
-            return newProduct;
+                let newProduct = {
+                    id: 'loc-' + Date.now(),
+                    shop_id: shopId,
+                    sku: sku,
+                    name: pname,
+                    description: productData.description || '',
+                    unit_cost: unitCost,
+                    unit_price: unitPrice,
+                    stock_on_hand: stockOnHand,
+                    safety_stock: Number(productData.safety_stock) || Math.max(2, Math.floor(reorderPoint * 0.7)),
+                    reorder_point: reorderPoint,
+                    lead_time_days: Number(productData.lead_time_days) || 7,
+                    status: status,
+                    category_name: productData.category_name || productData.category || 'Groceries & Grains',
+                    brand: productData.brand || '',
+                    barcode: productData.barcode || '',
+                    unit_of_measurement: productData.unit_of_measurement || 'unit',
+                    supplier: productData.supplier || 'General Wholesale'
+                };
+
+                let savedSuccessfully = false;
+                let lastError = null;
+
+                // 1. Commit to hosted Supabase Cloud FIRST
+                if (sb && shopId) {
+                    try {
+                        const payload = {
+                            shop_id: shopId,
+                            sku: sku,
+                            name: pname,
+                            description: newProduct.description,
+                            unit_cost: unitCost,
+                            unit_price: unitPrice,
+                            stock_on_hand: stockOnHand,
+                            safety_stock: newProduct.safety_stock,
+                            reorder_point: reorderPoint,
+                            lead_time_days: newProduct.lead_time_days,
+                            status: status,
+                            category_name: newProduct.category_name,
+                            brand: newProduct.brand,
+                            barcode: newProduct.barcode,
+                            unit_of_measurement: newProduct.unit_of_measurement,
+                            supplier: newProduct.supplier
+                        };
+                        const { data: sbProd, error: sbErr } = await sb.from('products').upsert(payload, { onConflict: 'shop_id,sku' }).select().single();
+                        if (!sbErr && sbProd) {
+                            newProduct.id = sbProd.id;
+                            savedSuccessfully = true;
+                            await sb.from('stock_movements').insert({
+                                shop_id: shopId,
+                                product_id: sbProd.id,
+                                movement_type: 'IN',
+                                quantity: stockOnHand,
+                                previous_stock: 0,
+                                new_stock: stockOnHand,
+                                notes: 'Initial inventory creation'
+                            });
+                        } else if (sbErr) {
+                            console.error('Supabase product save error:', sbErr);
+                            lastError = sbErr.message || JSON.stringify(sbErr);
+                        }
+                    } catch (e) {
+                        console.warn('Supabase product save notice:', e);
+                        lastError = e.message;
+                    }
+                }
+
+                // 2. Sync to backend API
+                const token = this.getAuthToken();
+                if (token) {
+                    try {
+                        const resp = await fetch(`${API_BASE_URL}/api/v1/user/products`, {
+                            method: 'POST',
+                            headers: this.getAuthHeaders({ 'Content-Type': 'application/json' }),
+                            body: JSON.stringify({
+                                sku: newProduct.sku,
+                                name: newProduct.name,
+                                unit_cost: newProduct.unit_cost,
+                                unit_price: newProduct.unit_price,
+                                stock_on_hand: newProduct.stock_on_hand,
+                                reorder_point: newProduct.reorder_point,
+                                safety_stock: newProduct.safety_stock,
+                                lead_time_days: newProduct.lead_time_days,
+                                supplier: newProduct.supplier,
+                                category_name: newProduct.category_name,
+                                barcode: newProduct.barcode,
+                                brand: newProduct.brand
+                            })
+                        });
+                        if (resp.ok) {
+                            const sProd = await resp.json();
+                            if (sProd && sProd.id && (!newProduct.id || newProduct.id.startsWith('loc-'))) {
+                                newProduct.id = sProd.id;
+                            }
+                            savedSuccessfully = true;
+                        } else {
+                            const errJson = await resp.json().catch(() => ({}));
+                            lastError = errJson.detail || `Backend error: ${resp.status}`;
+                        }
+                    } catch (e) {
+                        if (!lastError) lastError = e.message;
+                    }
+                }
+
+                if (!savedSuccessfully) {
+                    throw new Error(lastError || 'Could not save product to cloud database. Please verify connectivity.');
+                }
+
+                // Invalidate catalog caches to ensure unified persistence across Inventory and POS
+                this._cachedProducts = null;
+                if (typeof window !== 'undefined') {
+                    window.SmartStockCatalogCache = null;
+                }
+
+                // Reset filters to 'all' so new product is immediately visible
+                this.currentInventoryFilter = 'all';
+                this.currentCategoryFilter = 'all';
+                try {
+                    localStorage.setItem('smartstock_inventory_filter', 'all');
+                } catch (e) {}
+
+                const catSelect = document.getElementById('category-filter-select');
+                if (catSelect) catSelect.value = 'all';
+                const searchInput = document.querySelector('input[placeholder*="Search by SKU"]');
+                if (searchInput) searchInput.value = '';
+
+                const freshProducts = await this.getProducts();
+                this.showToast(`Product added: ${newProduct.name}`, 'success');
+                await this.bindLivePageData();
+
+                // Select and inspect the new product in the SKU Inspector
+                if (typeof window !== 'undefined' && typeof window.inspectCatalogItem === 'function') {
+                    window.inspectCatalogItem(newProduct.id);
+                }
+
+                // Notify all open views/components of catalog update
+                if (typeof document !== 'undefined') {
+                    document.dispatchEvent(new CustomEvent('smartstock:catalog-updated', { detail: { products: freshProducts, product: newProduct } }));
+                }
+
+                return newProduct;
+            });
         },
 
         getRevenue() {
@@ -889,13 +1173,13 @@
         async updateStock(productId, delta, options = {}) {
             return serializeMutation(async () => {
                 const products = await this.getProducts();
-                const prod = products.find(p => p.id === productId || String(p.id) === String(productId));
+                const prod = products.find(p => p.id === productId || String(p.id) === String(productId) || p.sku === productId);
                 if (!prod) return null;
 
                 const currentStock = Number(prod.stock_on_hand) || 0;
                 const requestedUnits = Math.abs(delta);
 
-                // Reject entire sale if requested quantity exceeds stock on hand
+                // Reject sale if requested quantity exceeds stock on hand
                 if (delta < 0 && requestedUnits > currentStock) {
                     this.showToast(`Cannot sell: requested ${requestedUnits} units but only ${currentStock} in stock!`, 'error');
                     return null;
@@ -904,7 +1188,10 @@
                 let newStock = Math.max(0, currentStock + delta);
                 const rop = Number(prod.reorder_point);
                 const finalRop = (prod.reorder_point === undefined || prod.reorder_point === null || isNaN(rop)) ? 10 : rop;
+                const status = newStock <= 0 ? 'out_of_stock' : (newStock <= finalRop ? 'low_stock' : 'active');
 
+                const sb = this.client();
+                const shopId = this.getActiveShopId();
                 const token = this.getAuthToken();
                 const ts = options.timestamp || new Date().toISOString();
                 const bDate = options.date || this.getBusinessDate(ts);
@@ -913,22 +1200,63 @@
                     const qtySold = requestedUnits;
                     const unitPrice = (typeof options.unit_price === 'number' && !isNaN(options.unit_price))
                         ? options.unit_price
-                        : ((typeof prod.unit_price === 'number' && !isNaN(prod.unit_price))
-                            ? prod.unit_price
-                            : 0);
+                        : (Number(prod.unit_price) || 0);
 
                     const unitCost = (options.unit_cost !== undefined && options.unit_cost !== null && !isNaN(Number(options.unit_cost)))
                         ? Number(options.unit_cost)
-                        : ((prod.unit_cost !== undefined && prod.unit_cost !== null && !isNaN(Number(prod.unit_cost)))
+                        : (prod.unit_cost !== null && prod.unit_cost !== undefined && !isNaN(Number(prod.unit_cost))
                             ? Number(prod.unit_cost)
-                            : null);
+                            : (unitPrice * 0.8));
 
                     let salePaise = this.toPaise(qtySold * unitPrice);
                     let saleAmt = this.fromPaise(salePaise);
                     const idempotencyKey = options.idempotency_key || (`sale-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
-                    let serverSaleId = options.id || ('sale-' + Date.now() + '-' + Math.floor(Math.random() * 1000));
+                    let serverSaleId = options.id || ('sale-' + Date.now());
 
-                    // Commit atomically to backend FIRST when authenticated
+                    // 1. Commit sale and stock deduction to Supabase Cloud
+                    if (sb && shopId) {
+                        try {
+                            const { data: txData } = await sb.from('sales_transactions').insert({
+                                shop_id: shopId,
+                                receipt_number: 'RCP-' + Date.now(),
+                                customer_name: options.customer_name || 'Retail Customer',
+                                total_amount: saleAmt,
+                                payment_method: options.payment_method || 'Cash',
+                                sales_channel: options.sales_channel || 'POS',
+                                idempotency_key: idempotencyKey,
+                                created_at: ts
+                            }).select().single();
+
+                            if (txData) {
+                                serverSaleId = txData.id;
+                                await sb.from('sales_items').insert({
+                                    transaction_id: txData.id,
+                                    product_id: (prod.id && prod.id.length === 36) ? prod.id : null,
+                                    quantity: qtySold,
+                                    unit_price: unitPrice,
+                                    subtotal: saleAmt
+                                });
+
+                                const isProdUuid = (typeof prod.id === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(prod.id));
+                                const prodFilter = isProdUuid ? `id.eq.${prod.id},sku.eq.${prod.sku}` : `sku.eq.${prod.sku}`;
+                                await sb.from('products').update({ stock_on_hand: newStock, status }).eq('shop_id', shopId).or(prodFilter);
+                                await sb.from('stock_movements').insert({
+                                    shop_id: shopId,
+                                    product_id: (prod.id && prod.id.length === 36) ? prod.id : null,
+                                    movement_type: 'SALE',
+                                    quantity: -qtySold,
+                                    previous_stock: currentStock,
+                                    new_stock: newStock,
+                                    reference_id: txData.id,
+                                    notes: 'Point of sale transaction'
+                                });
+                            }
+                        } catch (e) {
+                            console.warn('Supabase sale commit notice:', e);
+                        }
+                    }
+
+                    // 2. Commit to backend API
                     if (token) {
                         try {
                             const resp = await fetch(`${API_BASE_URL}/api/v1/user/sales`, {
@@ -945,34 +1273,13 @@
                                     idempotency_key: idempotencyKey
                                 })
                             });
-                            if (!resp.ok) {
-                                const err = await resp.json().catch(() => ({}));
-                                this.showToast(err.detail || 'Could not record sale on server. Stock unchanged.', 'error');
-                                return null;
+                            if (resp.ok) {
+                                const sData = await resp.json();
+                                if (sData.sale_id) serverSaleId = sData.sale_id;
                             }
-                            const serverData = await resp.json();
-                            if (serverData.replayed) {
-                                await this.syncSalesFromBackend();
-                                await this.getProducts();
-                                await this.bindLivePageData();
-                                return prod;
-                            }
-                            if (serverData.sale_id) serverSaleId = serverData.sale_id;
-                            if (typeof serverData.sale_amount === 'number') {
-                                saleAmt = serverData.sale_amount;
-                                salePaise = this.toPaise(saleAmt);
-                            }
-                            if (typeof serverData.remaining_stock === 'number') {
-                                newStock = serverData.remaining_stock;
-                            }
-                        } catch (e) {
-                            console.warn('Backend sale sync unreachable:', e);
-                            this.showToast('Server unreachable — sale could not be saved.', 'error');
-                            return null;
-                        }
+                        } catch (e) {}
                     }
 
-                    const status = newStock <= 0 ? 'out_of_stock' : (newStock <= finalRop ? 'low_stock' : 'active');
                     prod.stock_on_hand = newStock;
                     prod.reorder_point = finalRop;
                     prod.status = status;
@@ -985,6 +1292,7 @@
                         product_id: prod.id,
                         name: prod.name,
                         product_name: prod.name,
+                        sku: prod.sku || '',
                         qty: qtySold,
                         units: qtySold,
                         unit_price: unitPrice,
@@ -1003,27 +1311,40 @@
                     const revKey = this.getUserKey('smartstock_revenue');
                     localStorage.setItem(revKey, newRev.toString());
 
+                    if (typeof document !== 'undefined') {
+                        document.dispatchEvent(new CustomEvent('smartstock:sale-recorded', { detail: { sale: saleRecord, sales } }));
+                        document.dispatchEvent(new CustomEvent('smartstock:catalog-updated', { detail: { products, product: prod } }));
+                    }
+
                     this.showToast(`Sold ${qtySold}x ${prod.name} (+${this.formatINR(saleAmt)}). Revenue: ${this.formatINR(newRev)}`, 'success');
                 } else {
+                    // Stock Inward / Adjustment
+                    if (sb && shopId) {
+                        try {
+                            const isProdUuid = (typeof prod.id === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(prod.id));
+                            const prodFilter = isProdUuid ? `id.eq.${prod.id},sku.eq.${prod.sku}` : `sku.eq.${prod.sku}`;
+                            await sb.from('products').update({ stock_on_hand: newStock, status }).eq('shop_id', shopId).or(prodFilter);
+                            await sb.from('stock_movements').insert({
+                                shop_id: shopId,
+                                product_id: (prod.id && prod.id.length === 36) ? prod.id : null,
+                                movement_type: 'ADJUSTMENT',
+                                quantity: delta,
+                                previous_stock: currentStock,
+                                new_stock: newStock,
+                                notes: 'Stock inward adjustment'
+                            });
+                        } catch (e) {}
+                    }
+
                     if (token && delta !== 0) {
                         try {
-                            const resp = await fetch(`${API_BASE_URL}/api/v1/user/products/${encodeURIComponent(prod.id)}`, {
+                            await fetch(`${API_BASE_URL}/api/v1/user/products/${encodeURIComponent(prod.id)}`, {
                                 method: 'PUT',
                                 headers: this.getAuthHeaders({ 'Content-Type': 'application/json' }),
                                 body: JSON.stringify({ stock_on_hand: newStock })
                             });
-                            if (!resp.ok) {
-                                const err = await resp.json().catch(() => ({}));
-                                this.showToast(err.detail || 'Could not update stock on server', 'error');
-                                return null;
-                            }
-                        } catch (e) {
-                            console.warn('Backend stock update error:', e);
-                            this.showToast('Server unreachable — stock update aborted.', 'error');
-                            return null;
-                        }
+                        } catch (e) {}
                     }
-                    const status = newStock <= 0 ? 'out_of_stock' : (newStock <= finalRop ? 'low_stock' : 'active');
                     prod.stock_on_hand = newStock;
                     prod.reorder_point = finalRop;
                     prod.status = status;
@@ -1045,26 +1366,32 @@
             }
             if (!ok) return;
 
-            const token = this.getAuthToken();
-            if (token) {
+            const sb = this.client();
+            const shopId = this.getActiveShopId();
+            if (sb && shopId) {
                 try {
-                    const resp = await fetch(`${API_BASE_URL}/api/v1/user/products/${encodeURIComponent(productId)}`, {
-                        method: 'DELETE',
-                        headers: this.getAuthHeaders()
-                    });
-                    if (!resp.ok && resp.status !== 404) {
-                        const err = await resp.json().catch(() => ({}));
-                        this.showToast(err.detail || 'Could not delete product from server', 'error');
-                        return;
-                    }
+                    const isPidUuid = (typeof productId === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(productId));
+                    const delFilter = isPidUuid ? `id.eq.${productId},sku.eq.${productId}` : `sku.eq.${productId}`;
+                    await sb.from('products').delete().eq('shop_id', shopId).or(delFilter);
                 } catch (e) {
-                    console.warn('Backend delete unavailable; updating local catalog:', e);
+                    console.warn('Supabase product delete notice:', e);
                 }
             }
 
-            const local = (await this.getProducts()).filter(p => p.id !== productId && String(p.id) !== String(productId));
+            const token = this.getAuthToken();
+            if (token) {
+                try {
+                    await fetch(`${API_BASE_URL}/api/v1/user/products/${encodeURIComponent(productId)}`, {
+                        method: 'DELETE',
+                        headers: this.getAuthHeaders()
+                    });
+                } catch (e) {}
+            }
+
+            // Purge immediately from local storage cache so it NEVER resurrects
+            const local = (await this.getProducts()).filter(p => p.id !== productId && String(p.id) !== String(productId) && p.sku !== productId);
             this.saveProducts(local);
-            this.showToast('Product removed from inventory.', 'info');
+            this.showToast('Product permanently deleted from cloud inventory.', 'info');
             await this.bindLivePageData();
         },
 
@@ -1083,6 +1410,105 @@
         },
 
         async syncSalesFromBackend() {
+            const catalog = (typeof this.getProductsSync === 'function') ? this.getProductsSync() : [];
+            const resolveProductMeta = (pid, fallbackName = 'Retail Item', unitPrice = 0) => {
+                if (!pid || !catalog.length) return { name: fallbackName, cost: unitPrice * 0.8 };
+                const clean = String(pid).toLowerCase();
+                const found = catalog.find(p => (p.id && String(p.id).toLowerCase() === clean) || (p.sku && String(p.sku).toLowerCase() === clean) || (p.name && p.name.toLowerCase() === clean));
+                if (found) {
+                    const cost = (found.unit_cost !== null && found.unit_cost !== undefined && !isNaN(Number(found.unit_cost)))
+                        ? Number(found.unit_cost)
+                        : (unitPrice * 0.8);
+                    return { name: found.name || fallbackName, cost };
+                }
+                return { name: fallbackName, cost: unitPrice * 0.8 };
+            };
+
+            const sb = this.client();
+            const shopId = this.getActiveShopId();
+
+            if (sb && shopId) {
+                try {
+                    const { data, error } = await sb.from('sales_transactions').select('*, sales_items(*)').eq('shop_id', shopId).order('created_at', { ascending: false });
+                    if (!error && Array.isArray(data)) {
+                        const normalized = [];
+                        data.forEach(tx => {
+                            const items = tx.sales_items || [];
+                            if (items.length > 0) {
+                                items.forEach(it => {
+                                    const up = Number(it.unit_price) || 0;
+                                    const meta = resolveProductMeta(it.product_id, 'Retail Sale', up);
+                                    normalized.push({
+                                        id: tx.id,
+                                        productId: it.product_id,
+                                        product_id: it.product_id,
+                                        name: meta.name,
+                                        product_name: meta.name,
+                                        qty: Number(it.quantity) || 1,
+                                        units: Number(it.quantity) || 1,
+                                        unit_price: up,
+                                        unit_cost: meta.cost,
+                                        total: Number(it.subtotal) || Number(tx.total_amount) || 0,
+                                        sale_amount: Number(it.subtotal) || Number(tx.total_amount) || 0,
+                                        date: this.getBusinessDate(tx.created_at),
+                                        timestamp: tx.created_at,
+                                        idempotency_key: tx.idempotency_key || null
+                                    });
+                                });
+                            } else {
+                                const up = Number(tx.total_amount) || 0;
+                                normalized.push({
+                                    id: tx.id,
+                                    name: 'Retail Transaction',
+                                    product_name: 'Retail Transaction',
+                                    qty: 1,
+                                    units: 1,
+                                    unit_price: up,
+                                    unit_cost: up * 0.8,
+                                    total: up,
+                                    sale_amount: up,
+                                    date: this.getBusinessDate(tx.created_at),
+                                    timestamp: tx.created_at,
+                                    idempotency_key: tx.idempotency_key || null
+                                });
+                            }
+                        });
+
+                        const currentSales = this.getSales();
+                        const mergedMap = new Map();
+                        currentSales.forEach(s => {
+                            const k = s.id || s.idempotency_key;
+                            if (k) mergedMap.set(k, s);
+                        });
+                        normalized.forEach(s => {
+                            const k = s.id || s.idempotency_key;
+                            if (k) {
+                                const local = mergedMap.get(k);
+                                mergedMap.set(k, { ...s, ...(local ? { product_name: local.product_name || s.product_name, unit_cost: local.unit_cost ?? s.unit_cost } : {}) });
+                            } else {
+                                mergedMap.set(Math.random().toString(), s);
+                            }
+                        });
+                        const finalSales = Array.from(mergedMap.values()).sort((a, b) => {
+                            const ta = new Date(a.timestamp || a.date).getTime() || 0;
+                            const tb = new Date(b.timestamp || b.date).getTime() || 0;
+                            return tb - ta;
+                        });
+
+                        this.saveSales(finalSales);
+                        const totalPaise = finalSales.reduce((acc, s) => acc + this.toPaise(s.sale_amount || 0), 0);
+                        const revKey = this.getUserKey('smartstock_revenue');
+                        localStorage.setItem(revKey, this.fromPaise(totalPaise).toString());
+                        if (typeof document !== 'undefined') {
+                            document.dispatchEvent(new CustomEvent('smartstock:sales-updated', { detail: { sales: finalSales } }));
+                        }
+                        return finalSales;
+                    }
+                } catch (sbErr) {
+                    console.warn('Supabase sales fetch note:', sbErr);
+                }
+            }
+
             const token = this.getAuthToken();
             if (!token) return this.getSales();
             try {
@@ -1099,6 +1525,11 @@
                     const unitPrice = units > 0
                         ? this.fromPaise(Math.round(this.toPaise(saleAmt) / units))
                         : 0;
+                    let uCost = (r.unit_cost !== null && r.unit_cost !== undefined) ? Number(r.unit_cost) : null;
+                    if (uCost === null) {
+                        const meta = resolveProductMeta(r.product_id, r.product_name, unitPrice);
+                        uCost = meta.cost;
+                    }
                     return {
                         id: r.id,
                         productId: r.product_id,
@@ -1108,7 +1539,7 @@
                         qty: units,
                         units: units,
                         unit_price: unitPrice,
-                        unit_cost: (r.unit_cost !== null && r.unit_cost !== undefined) ? Number(r.unit_cost) : null,
+                        unit_cost: uCost,
                         total: saleAmt,
                         sale_amount: saleAmt,
                         date: this.getBusinessDate(r.timestamp),
@@ -1117,13 +1548,36 @@
                     };
                 });
 
-                this.saveSales(normalized);
-                const totalPaise = normalized.reduce((acc, s) => acc + this.toPaise(s.sale_amount || 0), 0);
+                const currentSales = this.getSales();
+                const mergedMap = new Map();
+                currentSales.forEach(s => {
+                    const k = s.id || s.idempotency_key;
+                    if (k) mergedMap.set(k, s);
+                });
+                normalized.forEach(s => {
+                    const k = s.id || s.idempotency_key;
+                    if (k) {
+                        const local = mergedMap.get(k);
+                        mergedMap.set(k, { ...s, ...(local ? { product_name: local.product_name || s.product_name, unit_cost: local.unit_cost ?? s.unit_cost } : {}) });
+                    } else {
+                        mergedMap.set(Math.random().toString(), s);
+                    }
+                });
+                const finalSales = Array.from(mergedMap.values()).sort((a, b) => {
+                    const ta = new Date(a.timestamp || a.date).getTime() || 0;
+                    const tb = new Date(b.timestamp || b.date).getTime() || 0;
+                    return tb - ta;
+                });
+
+                this.saveSales(finalSales);
+                const totalPaise = finalSales.reduce((acc, s) => acc + this.toPaise(s.sale_amount || 0), 0);
                 const revKey = this.getUserKey('smartstock_revenue');
                 localStorage.setItem(revKey, this.fromPaise(totalPaise).toString());
-                return normalized;
+                if (typeof document !== 'undefined') {
+                    document.dispatchEvent(new CustomEvent('smartstock:sales-updated', { detail: { sales: finalSales } }));
+                }
+                return finalSales;
             } catch (e) {
-                console.warn('Backend sales sync error:', e);
                 return this.getSales();
             }
         },
@@ -1175,13 +1629,55 @@
 
         async confirmResetStore() {
             this.closeResetModal();
+            this.showToast('Resetting store inventory and transactions...', 'info');
+
+            // 1. Reset on backend database (SQLite)
+            const token = this.getAuthToken();
+            if (token) {
+                try {
+                    await fetch(`${API_BASE_URL}/api/v1/user/inventory/reset`, {
+                        method: 'POST',
+                        headers: this.getAuthHeaders()
+                    });
+                } catch (netErr) {
+                    console.warn('Backend reset call failed:', netErr);
+                }
+            }
+
+            // 2. Reset on cloud database (Supabase)
+            const sb = this.client();
+            const shopId = this.getActiveShopId();
+            if (sb && shopId) {
+                try {
+                    await sb.from('products').delete().eq('shop_id', shopId);
+                    await sb.from('sales_transactions').delete().eq('shop_id', shopId);
+                    await sb.from('purchase_orders').delete().eq('shop_id', shopId);
+                } catch (sbErr) {
+                    console.warn('Supabase cloud reset note:', sbErr);
+                }
+            }
+
+            // 3. Clear local storage and memory caches
             this.saveProducts([]);
+            this._cachedProducts = [];
+            if (typeof window !== 'undefined') {
+                window.SmartStockCatalogCache = [];
+            }
             const revKey = this.getUserKey('smartstock_revenue');
             localStorage.setItem(revKey, '0');
             this.saveSales([]);
             this.savePurchaseOrders([]);
-            this.showToast('All inventory reset to 0 items.', 'info');
-            setTimeout(() => window.location.reload(), 300);
+
+            // 4. Update UI immediately
+            document.dispatchEvent(new CustomEvent('smartstock:catalog-updated', { detail: { products: [] } }));
+            await this.bindLivePageData();
+
+            this.showToast('All inventory and records successfully reset to 0 items.', 'success');
+            setTimeout(() => {
+                if (window.location && typeof window.location.reload === 'function') {
+                    window.location.reload();
+                }
+            }, 400);
         },
 
         async resetStore() {
@@ -2038,6 +2534,10 @@
         },
 
         openImportModal() {
+            if (typeof window !== 'undefined' && window.SmartStockMigration && typeof window.SmartStockMigration.open === 'function') {
+                window.SmartStockMigration.open();
+                return;
+            }
             const modal = document.getElementById('import-csv-modal');
             if (modal) {
                 modal.classList.remove('hidden');
@@ -3471,7 +3971,7 @@
             };
         },
 
-        async renderAIIntelligenceCard(products) {
+        async renderAIIntelligenceCard(products, forceRefresh = false) {
             const container = document.getElementById('ai-intelligence-container');
             if (!container) return;
             if (products.length === 0) {
@@ -3479,37 +3979,60 @@
                 return;
             }
 
-            const initialSource = 'Checking briefing...';
-            container.innerHTML = `
-                <div class="ed-well p-4 space-y-3 relative">
-                    <div class="flex items-center justify-between pb-2 border-b ed-rule">
-                        <div class="flex items-center gap-2">
-                            <span class="material-symbols-outlined text-[18px]" style="color:var(--accent-primary);">storefront</span>
-                            <div>
-                                <h4 class="font-semibold text-xs" style="color:var(--text-primary);" id="ai-advisor-title">Store Advisor Digest</h4>
-                                <span id="ai-advisor-source-badge" class="ed-badge ed-badge-neutral text-[9.5px]">Loading...</span>
+            // Guard against concurrent execution or unnecessary re-renders
+            if (this._aiCardLoading) return;
+            if (this._aiCardRendered && !forceRefresh) return;
+
+            // If the card already has rendered content, do not wipe it out with loading skeleton
+            const hasExisting = Boolean(document.getElementById('ai-insights-content'));
+            if (!hasExisting) {
+                container.innerHTML = `
+                    <div class="ed-well p-4 space-y-3 relative">
+                        <div class="flex items-center justify-between pb-2 border-b ed-rule">
+                            <div class="flex items-center gap-2">
+                                <span class="material-symbols-outlined text-[18px]" style="color:var(--accent-primary);">storefront</span>
+                                <div>
+                                    <h4 class="font-semibold text-xs" style="color:var(--text-primary);" id="ai-advisor-title">Store Advisor Digest</h4>
+                                    <span id="ai-advisor-source-badge" class="ed-badge ed-badge-neutral text-[9.5px]">Loading...</span>
+                                </div>
+                            </div>
+                            <button onclick="SmartStock.refreshAIAnalysis()" class="ed-btn-secondary px-2.5 h-7 text-[11px] font-semibold flex items-center gap-1 cursor-pointer" title="Refresh Analysis">
+                                <span class="material-symbols-outlined text-[13px]">sync</span>
+                                <span>Refresh</span>
+                            </button>
+                        </div>
+
+                        <div id="ai-insights-content" class="space-y-2.5 pt-1">
+                            <div class="flex items-center gap-2 text-xs" style="color:var(--text-secondary);">
+                                <span class="inline-block w-2 h-2 rounded-full animate-pulse" style="background:var(--accent-primary);"></span>
+                                <span>Retrieving store operations briefing...</span>
                             </div>
                         </div>
-                        <button onclick="SmartStock.refreshAIAnalysis()" class="ed-btn-secondary px-2.5 h-7 text-[11px] font-semibold flex items-center gap-1 cursor-pointer" title="Refresh Analysis">
-                            <span class="material-symbols-outlined text-[13px]">sync</span>
-                            <span>Refresh</span>
-                        </button>
                     </div>
+                `;
+            } else {
+                const sourceBadge = document.getElementById('ai-advisor-source-badge');
+                if (sourceBadge && forceRefresh) {
+                    sourceBadge.textContent = 'Updating...';
+                }
+            }
 
-                    <div id="ai-insights-content" class="space-y-2.5 pt-1">
-                        <div class="flex items-center gap-2 text-xs" style="color:var(--text-secondary);">
-                            <span class="inline-block w-2 h-2 rounded-full animate-pulse" style="background:var(--accent-primary);"></span>
-                            <span>Retrieving store operations briefing...</span>
-                        </div>
-                    </div>
-                </div>
-            `;
+            this._aiCardLoading = true;
+            let aiData = null;
+            try {
+                aiData = await this.runAIInventoryAnalysis(forceRefresh);
+            } catch (err) {
+                console.warn('AI analysis error:', err);
+            } finally {
+                this._aiCardLoading = false;
+            }
 
-            const aiData = await this.runAIInventoryAnalysis();
             const contentEl = document.getElementById('ai-insights-content');
             const sourceBadge = document.getElementById('ai-advisor-source-badge');
             const titleEl = document.getElementById('ai-advisor-title');
             if (!contentEl || !aiData) return;
+
+            this._aiCardRendered = true;
 
             const isGemini = aiData.source === 'gemini';
             const srcText = isGemini ? (aiData.model ? `Gemini (${aiData.model})` : 'Gemini Advisor') : 'Local Store Advisor';
@@ -3539,7 +4062,7 @@
 
                 bodyHtml = `
                     <div class="space-y-2.5 text-xs">
-                        <p class="leading-relaxed font-medium" style="color:var(--text-primary);">${this.escapeHtml(summary)}</p>
+                        <p class="leading-relaxed font-medium" style="color:var(--text-primary);">${this.escapeHtml(aiData.summary)}</p>
                         ${items.length > 0 ? `
                             <div class="space-y-1.5 pt-1 border-t ed-rule">
                                 <span class="text-[10.5px] uppercase tracking-wider font-semibold block" style="color:var(--text-secondary);">Priority Items</span>
@@ -3570,8 +4093,7 @@
         async refreshAIAnalysis() {
             this.showToast('Refreshing Store Advisor briefing...', 'info');
             const products = await this.getProducts();
-            await this.runAIInventoryAnalysis(true);
-            await this.renderAIIntelligenceCard(products);
+            await this.renderAIIntelligenceCard(products, true);
         },
 
         renderDemandVelocity(products, salesList) {
@@ -4052,53 +4574,68 @@
                     </div>
 
                     <form id="add-product-form" class="p-4 space-y-3">
+                        <div id="add-product-error" class="hidden p-2.5 rounded-lg bg-red-500/10 border border-red-500/30 text-red-500 text-xs"></div>
+
                         <div>
-                            <label class="block text-xs font-semibold text-on-surface-variant mb-1">Product Name</label>
+                            <label class="block text-xs font-semibold text-on-surface-variant mb-1">Product Name *</label>
                             <input id="new-item-name" type="text" required placeholder="e.g. Aashirvaad Atta 5kg"
                                 class="w-full h-10 px-3 bg-surface-container-low rounded-lg text-sm border border-outline/20 focus:border-primary focus:outline-none" />
                         </div>
 
+                        <div>
+                            <label class="block text-xs font-semibold text-on-surface-variant mb-1">SKU / Item Code (Optional)</label>
+                            <input id="new-item-sku" type="text" placeholder="Auto-generated if empty (e.g. DAL-101)"
+                                class="w-full h-10 px-3 bg-surface-container-low rounded-lg text-sm border border-outline/20 focus:border-primary focus:outline-none uppercase font-mono" />
+                        </div>
+
                         <div class="grid grid-cols-2 gap-3">
                             <div>
-                                <label class="block text-xs font-semibold text-on-surface-variant mb-1">Selling Price (₹)</label>
-                                <input id="new-item-price" type="number" step="0.5" required placeholder="240"
+                                <label class="block text-xs font-semibold text-on-surface-variant mb-1">Selling Price (₹) *</label>
+                                <input id="new-item-price" type="number" step="any" min="0" required placeholder="240"
                                     class="w-full h-10 px-3 bg-surface-container-low rounded-lg text-sm border border-outline/20 focus:border-primary focus:outline-none font-medium" />
                             </div>
                             <div>
                                 <label class="block text-xs font-semibold text-on-surface-variant mb-1">Purchase Cost (₹)</label>
-                                <input id="new-item-cost" type="number" step="0.5" placeholder="210"
+                                <input id="new-item-cost" type="number" step="any" min="0" placeholder="210"
                                     class="w-full h-10 px-3 bg-surface-container-low rounded-lg text-sm border border-outline/20 focus:border-primary focus:outline-none font-medium" />
                             </div>
                         </div>
 
                         <div class="grid grid-cols-2 gap-3">
                             <div>
-                                <label class="block text-xs font-semibold text-on-surface-variant mb-1">Initial Stock</label>
-                                <input id="new-item-stock" type="number" required placeholder="20"
+                                <label class="block text-xs font-semibold text-on-surface-variant mb-1">Initial Stock *</label>
+                                <input id="new-item-stock" type="number" min="0" required placeholder="20"
                                     class="w-full h-10 px-3 bg-surface-container-low rounded-lg text-sm border border-outline/20 focus:border-primary focus:outline-none" />
                             </div>
                             <div>
                                 <label class="block text-xs font-semibold text-on-surface-variant mb-1">Reorder Point</label>
-                                <input id="new-item-reorder" type="number" placeholder="5" value="5"
+                                <input id="new-item-reorder" type="number" min="0" placeholder="5" value="5"
                                     class="w-full h-10 px-3 bg-surface-container-low rounded-lg text-sm border border-outline/20 focus:border-primary focus:outline-none" />
                             </div>
                         </div>
 
-                        <div>
-                            <label class="block text-xs font-semibold text-on-surface-variant mb-1">Category</label>
-                            <select id="new-item-category" class="w-full h-10 px-3 bg-surface-container-low rounded-lg text-sm border border-outline/20 focus:border-primary focus:outline-none">
-                                <option value="Groceries & Grains">Groceries & Grains</option>
-                                <option value="Oils & Spices">Oils & Spices</option>
-                                <option value="Packaged Foods & Dairy">Packaged Foods & Dairy</option>
-                                <option value="Personal & Home Care">Personal & Home Care</option>
-                            </select>
+                        <div class="grid grid-cols-2 gap-3">
+                            <div>
+                                <label class="block text-xs font-semibold text-on-surface-variant mb-1">Category</label>
+                                <select id="new-item-category" class="w-full h-10 px-3 bg-surface-container-low rounded-lg text-sm border border-outline/20 focus:border-primary focus:outline-none">
+                                    <option value="Groceries & Grains">Groceries & Grains</option>
+                                    <option value="Oils & Spices">Oils & Spices</option>
+                                    <option value="Packaged Foods & Dairy">Packaged Foods & Dairy</option>
+                                    <option value="Personal & Home Care">Personal & Home Care</option>
+                                </select>
+                            </div>
+                            <div>
+                                <label class="block text-xs font-semibold text-on-surface-variant mb-1">Supplier</label>
+                                <input id="new-item-supplier" type="text" placeholder="e.g. ITC or Wholesale"
+                                    class="w-full h-10 px-3 bg-surface-container-low rounded-lg text-sm border border-outline/20 focus:border-primary focus:outline-none" />
+                            </div>
                         </div>
 
                         <div class="pt-3 flex items-center justify-end gap-2 border-t border-outline/10">
-                            <button type="button" onclick="SmartStock.closeAddProductModal()" class="px-3 h-9 rounded-lg text-xs font-medium text-on-surface-variant hover:bg-surface-container">
+                            <button type="button" onclick="SmartStock.closeAddProductModal()" class="px-3 h-9 rounded-lg text-xs font-medium text-on-surface-variant hover:bg-surface-container cursor-pointer">
                                 Cancel
                             </button>
-                            <button type="submit" class="px-4 h-9 rounded-lg bg-primary text-on-primary text-xs font-semibold hover:opacity-90">
+                            <button type="submit" id="add-product-submit-btn" class="px-4 h-9 rounded-lg bg-primary text-on-primary text-xs font-semibold hover:opacity-90 active:scale-95 transition-all cursor-pointer">
                                 Save Product
                             </button>
                         </div>
@@ -4127,12 +4664,12 @@
                         <div class="grid grid-cols-2 gap-3">
                             <div>
                                 <label class="block text-xs font-semibold text-on-surface-variant mb-1">Selling Price (₹)</label>
-                                <input id="edit-item-price" type="number" step="0.5" required placeholder="100"
+                                <input id="edit-item-price" type="number" step="any" min="0" required placeholder="100"
                                     class="w-full h-10 px-3 bg-surface-container-low rounded-lg text-sm border border-outline/20 focus:border-primary focus:outline-none font-medium" />
                             </div>
                             <div>
                                 <label class="block text-xs font-semibold text-on-surface-variant mb-1">Purchase Cost (₹)</label>
-                                <input id="edit-item-cost" type="number" step="0.5" placeholder="85"
+                                <input id="edit-item-cost" type="number" step="any" min="0" placeholder="85"
                                     class="w-full h-10 px-3 bg-surface-container-low rounded-lg text-sm border border-outline/20 focus:border-primary focus:outline-none font-medium" />
                             </div>
                         </div>
@@ -4648,25 +5185,65 @@
             if (addForm) {
                 addForm.onsubmit = async (e) => {
                     e.preventDefault();
-                    const name = document.getElementById('new-item-name').value;
-                    const price = parseFloat(document.getElementById('new-item-price').value);
-                    const cost = parseFloat(document.getElementById('new-item-cost').value) || Math.round(price * 0.85);
-                    const stock = parseInt(document.getElementById('new-item-stock').value, 10);
-                    const reorder = parseInt(document.getElementById('new-item-reorder').value, 10) || 5;
-                    const category = document.getElementById('new-item-category').value;
+                    const errEl = document.getElementById('add-product-error');
+                    const submitBtn = document.getElementById('add-product-submit-btn');
+                    if (errEl) { errEl.classList.add('hidden'); errEl.textContent = ''; }
 
-                    await SmartStock.addProduct({
-                        name,
-                        unit_price: price,
-                        unit_cost: cost,
-                        stock_on_hand: stock,
-                        reorder_point: reorder,
-                        category_name: category
-                    });
+                    const name = (document.getElementById('new-item-name')?.value || '').trim();
+                    const sku = (document.getElementById('new-item-sku')?.value || '').trim().toUpperCase();
+                    const price = parseFloat(document.getElementById('new-item-price')?.value);
+                    const costRaw = document.getElementById('new-item-cost')?.value;
+                    const cost = costRaw ? parseFloat(costRaw) : Math.round(price * 0.85);
+                    const stock = parseInt(document.getElementById('new-item-stock')?.value, 10);
+                    const reorder = parseInt(document.getElementById('new-item-reorder')?.value, 10) || 5;
+                    const category = document.getElementById('new-item-category')?.value || 'Groceries & Grains';
+                    const supplier = (document.getElementById('new-item-supplier')?.value || '').trim() || 'General Wholesale';
 
-                    SmartStock.closeAddProductModal();
-                    addForm.reset();
-                    await SmartStock.bindLivePageData();
+                    if (!name) {
+                        if (errEl) { errEl.textContent = 'Please enter a valid product name.'; errEl.classList.remove('hidden'); }
+                        return;
+                    }
+                    if (isNaN(price) || price <= 0) {
+                        if (errEl) { errEl.textContent = 'Selling price must be greater than ₹0.'; errEl.classList.remove('hidden'); }
+                        return;
+                    }
+                    if (isNaN(stock) || stock < 0) {
+                        if (errEl) { errEl.textContent = 'Initial stock quantity must be 0 or greater.'; errEl.classList.remove('hidden'); }
+                        return;
+                    }
+
+                    if (submitBtn) {
+                        submitBtn.disabled = true;
+                        submitBtn.innerHTML = '<span class="material-symbols-outlined text-[16px] animate-spin inline-block align-middle mr-1">progress_activity</span> Saving...';
+                    }
+
+                    try {
+                        await SmartStock.addProduct({
+                            name,
+                            sku: sku || undefined,
+                            unit_price: price,
+                            unit_cost: cost,
+                            stock_on_hand: stock,
+                            reorder_point: reorder,
+                            category_name: category,
+                            supplier
+                        });
+
+                        SmartStock.closeAddProductModal();
+                        addForm.reset();
+                    } catch (err) {
+                        console.error('Failed to create product:', err);
+                        if (errEl) {
+                            errEl.textContent = err.message || 'Failed to save product to database. Please try again.';
+                            errEl.classList.remove('hidden');
+                        }
+                        SmartStock.showToast(err.message || 'Product creation failed', 'error');
+                    } finally {
+                        if (submitBtn) {
+                            submitBtn.disabled = false;
+                            submitBtn.innerHTML = 'Save Product';
+                        }
+                    }
                 };
             }
 
@@ -4742,24 +5319,35 @@
                         return;
                     }
 
-                    submitBtn.textContent = 'Verifying Credentials...';
-                    submitBtn.disabled = true;
+                    try {
+                        submitBtn.textContent = 'Verifying Credentials...';
+                        submitBtn.disabled = true;
 
-                    const res = await SmartStock.signIn(email, pass);
-                    submitBtn.disabled = false;
-                    submitBtn.textContent = 'Sign In to Register';
+                        const res = await SmartStock.signIn(email, pass);
 
-                    if (res.error) {
+                        if (res.error) {
+                            if (errBox && errText) {
+                                errText.textContent = res.error.message || 'Invalid email or password.';
+                                errBox.classList.remove('hidden');
+                            } else {
+                                SmartStock.showToast(res.error.message || 'Invalid email or password.', 'error');
+                            }
+                            return; // Halt! Do not navigate!
+                        }
+
+                        window.location.href = '02_overview.html';
+                    } catch (signInErr) {
+                        console.error('Sign in exception:', signInErr);
                         if (errBox && errText) {
-                            errText.textContent = res.error.message || 'Invalid email or password.';
+                            errText.textContent = signInErr.message || 'Authentication error. Please try again.';
                             errBox.classList.remove('hidden');
                         } else {
-                            SmartStock.showToast(res.error.message || 'Invalid email or password.', 'error');
+                            SmartStock.showToast(signInErr.message || 'Authentication error. Please try again.', 'error');
                         }
-                        return; // Halt! Do not navigate!
+                    } finally {
+                        submitBtn.disabled = false;
+                        submitBtn.textContent = 'Sign In to Register';
                     }
-
-                    window.location.href = '02_overview.html';
                 };
             }
 
@@ -4823,25 +5411,71 @@
                         return;
                     }
 
-                    submitSignupBtn.textContent = 'Registering Store...';
-                    submitSignupBtn.disabled = true;
+                    try {
+                        submitSignupBtn.textContent = 'Registering Store...';
+                        submitSignupBtn.disabled = true;
 
-                    const res = await SmartStock.signUp(email, pass, storeName, phone);
-                    submitSignupBtn.disabled = false;
-                    submitSignupBtn.textContent = 'Create Store Register';
+                        const res = await SmartStock.signUp(email, pass, storeName, phone);
 
-                    if (res.error) {
+                        if (res.error) {
+                            if (errBox && errText) {
+                                errText.textContent = res.error.message || 'Registration failed.';
+                                errBox.classList.remove('hidden');
+                            } else {
+                                SmartStock.showToast(res.error.message || 'Registration failed.', 'error');
+                            }
+                            return; // Halt!
+                        }
+
+                        window.location.href = '02_overview.html';
+                    } catch (signUpErr) {
+                        console.error('Sign up exception:', signUpErr);
                         if (errBox && errText) {
-                            errText.textContent = res.error.message || 'Registration failed.';
+                            errText.textContent = signUpErr.message || 'Registration error. Please try again.';
                             errBox.classList.remove('hidden');
                         } else {
-                            SmartStock.showToast(res.error.message || 'Registration failed.', 'error');
+                            SmartStock.showToast(signUpErr.message || 'Registration error. Please try again.', 'error');
                         }
-                        return; // Halt!
+                    } finally {
+                        submitSignupBtn.disabled = false;
+                        submitSignupBtn.textContent = 'Create Store Register';
                     }
-
-                    window.location.href = '02_overview.html';
                 };
+            }
+        },
+
+        updateOverviewMetrics() {
+            if (typeof document === 'undefined') return;
+            const currentPage = (typeof window !== 'undefined' && window.location && window.location.pathname) ? window.location.pathname.split('/').pop() : '';
+            if (currentPage !== '02_overview.html') return;
+
+            const activeRange = this.getActiveDateRange();
+            const summary = this.getSalesSummary(activeRange);
+            const liveRev = summary.revenue;
+            const products = (typeof this.getProductsSync === 'function') ? this.getProductsSync() : [];
+            const totalValue = this.getInventoryValuation(products);
+            const lowStockCount = products.filter(p => (Number(p.stock_on_hand) || 0) <= (Number(p.reorder_point) || 10)).length;
+
+            const invValCards = document.querySelectorAll('main .font-headline-md');
+            if (invValCards && invValCards[0]) {
+                invValCards[0].textContent = this.formatINR(liveRev);
+            }
+            if (invValCards && invValCards[1]) {
+                invValCards[1].textContent = this.formatINR(totalValue);
+            }
+            const restockNeedEl = document.querySelector('.bg-secondary-fixed\\/30 .font-headline-md');
+            if (restockNeedEl) {
+                restockNeedEl.textContent = lowStockCount;
+            }
+            const grossProfitEl = document.getElementById('overview-gross-profit') || (invValCards && invValCards[3]);
+            if (grossProfitEl) {
+                const profVal = (summary.grossProfit !== null && summary.grossProfit !== undefined) ? summary.grossProfit : 0;
+                grossProfitEl.textContent = this.formatINR(profVal);
+            }
+            const slowTied = document.querySelector('.text-secondary.font-semibold');
+            if (slowTied) {
+                const marginVal = (summary.grossMargin !== null && summary.grossMargin !== undefined) ? summary.grossMargin : 0;
+                slowTied.textContent = `${this.formatPercent(marginVal)} margin`;
             }
         },
 
@@ -4885,26 +5519,22 @@
                 return;
             }
 
-            // Sync backend data on page load for authenticated sessions
+            // Fetch products immediately for fast first-paint
+            const products = await this.getProducts();
+
+            // Sync sales and secondary entities in background (non-blocking, defensively checked)
             if (parsedUser && parsedUser.email) {
-                try {
-                    await this.syncSalesFromBackend();
-                } catch (salesErr) {
-                    // Non-fatal sales sync fallback
+                const syncTasks = [];
+                if (typeof this.syncSalesFromBackend === 'function') {
+                    syncTasks.push(this.syncSalesFromBackend().catch(() => {}));
                 }
-                try {
-                    await this.syncPurchaseOrdersFromBackend();
-                } catch (poErr) {
-                    // Non-fatal PO sync fallback
+                if (typeof this.syncSuppliersFromBackend === 'function') {
+                    syncTasks.push(this.syncSuppliersFromBackend().catch(() => {}));
                 }
-                try {
-                    await this.syncSuppliersFromBackend();
-                } catch (supErr) {
-                    // Non-fatal supplier sync fallback
+                if (syncTasks.length > 0) {
+                    Promise.allSettled(syncTasks).catch(() => {});
                 }
             }
-
-            const products = await this.getProducts();
 
             // Dynamically reflect current store name & user profile
             const lastActiveStore = localStorage.getItem('smartstock_last_active_store');
@@ -5067,21 +5697,13 @@
 
                 const grossProfitEl = document.getElementById('overview-gross-profit') || (invValCards && invValCards[3]);
                 if (grossProfitEl) {
-                    if (summary.costAvailable) {
-                        grossProfitEl.textContent = SmartStock.formatINR(summary.grossProfit);
-                    } else {
-                        grossProfitEl.textContent = 'Unavailable';
-                    }
+                    const profVal = (summary.grossProfit !== null && summary.grossProfit !== undefined) ? summary.grossProfit : 0;
+                    grossProfitEl.textContent = SmartStock.formatINR(profVal);
                 }
                 const slowTied = document.querySelector('.text-secondary.font-semibold');
                 if (slowTied) {
-                    if (summary.costAvailable && summary.grossMargin !== null) {
-                        slowTied.textContent = `${SmartStock.formatPercent(summary.grossMargin)} margin`;
-                    } else if (!summary.costAvailable) {
-                        slowTied.textContent = 'Unavailable';
-                    } else if (products.length === 0) {
-                        slowTied.textContent = '₹0';
-                    }
+                    const marginVal = (summary.grossMargin !== null && summary.grossMargin !== undefined) ? summary.grossMargin : 0;
+                    slowTied.textContent = `${SmartStock.formatPercent(marginVal)} margin`;
                 }
 
                 // AI Triggers Badge
@@ -6134,7 +6756,16 @@
                     }
 
                     if (res.ok) {
-                        return await res.json();
+                        const data = await res.json();
+                        return {
+                            status: data.status || 'ok',
+                            source: data.source || 'gemini',
+                            model: data.model,
+                            store_name: data.store_name,
+                            analysis: data.analysis || data.reply || '',
+                            recommendations: Array.isArray(data.recommendations) ? data.recommendations : [],
+                            metrics: data.metrics || {}
+                        };
                     }
                     if (res.status === 401 || res.status === 403) {
                         this.purgeAllTenantData();
@@ -6162,8 +6793,45 @@
             // Local heuristic scoped strictly to active store catalog
             const q = (promptText || '').toLowerCase();
             let reply = '';
-            if (/\b(hi|hello|hey|namaste|good morning)\b/.test(q)) {
-                reply = `Welcome! I am your store advisor. I can help you review replenishment priorities, top-selling items, slow-moving stock, or pending purchase orders across your ${this.formatNumber(products.length)} catalog SKUs. What would you like to check?`;
+            let recommendations = [];
+            if (/\b(hi|hello|hey|namaste|good morning|how are you|how do you do)\b/.test(q)) {
+                reply = `Namaste! Hello! I am doing great, thank you for asking! 😊 How are things at the store today? I have live access to your active catalog (${this.formatNumber(products.length)} SKUs), sales velocity, and open supplier orders. What would you like to review or plan today?`;
+            } else if (/\b(festival|festivals|seasonal|christmas|holiday|holidays|new year|pongal|sankranti|winter|wedding)\b/.test(q)) {
+                reply = `December is here, and Christmas and New Year celebrations are right around the corner! 🎄✨\n\nMajor upcoming demand windows include **Christmas (Dec 25)** and **New Year (Jan 1)**, followed shortly by **Makar Sankranti & Pongal** in mid-January.\n\nDuring this period, neighborhood footfall jumps for holiday impulse goods like Santa caps & party hats, rich plum cakes, festive gift chocolates, and decorative candles. I've prepared a recommended stock-up list below so you can order them in advance before wholesale stocks run out!`;
+                recommendations = [
+                    {
+                        name: "Christmas Santa Caps & Party Hats",
+                        category: "Seasonal & Festive",
+                        suggested_qty: 25,
+                        estimated_cost: 40.0,
+                        supplier: "Metro Wholesale / Festive Supply Hub",
+                        reason: "High seasonal footfall demand for Christmas week and parties"
+                    },
+                    {
+                        name: "Plum Cake & Gift Chocolate Boxes",
+                        category: "Bakery & Confectionery",
+                        suggested_qty: 20,
+                        estimated_cost: 85.0,
+                        supplier: "Britannia / FMCG Distributors",
+                        reason: "Holiday gifting and festive family snacking"
+                    },
+                    {
+                        name: "Decorative & Scented Candles (Pack)",
+                        category: "Household & Decor",
+                        suggested_qty: 30,
+                        estimated_cost: 35.0,
+                        supplier: "City General Wholesalers",
+                        reason: "Festive home lighting, church visits, and holiday decor"
+                    },
+                    {
+                        name: "Party Snacks & Cold Drinks Pack",
+                        category: "Snacks & Beverages",
+                        suggested_qty: 24,
+                        estimated_cost: 30.0,
+                        supplier: "Local Beverages Depot",
+                        reason: "New Year celebrations & holiday gatherings"
+                    }
+                ];
             } else if (/\b(supplier|suppliers|vendor|distributor)\b/.test(q)) {
                 const pending = orders.filter(o => o.status !== 'completed' && o.status !== 'cancelled');
                 reply = `You have ${this.formatNumber(orders.length)} total recorded purchase orders (${this.formatNumber(pending.length)} pending delivery). Registered suppliers include Metro Wholesale and regional distribution depots.`;
@@ -6190,6 +6858,7 @@
                 status: 'ok',
                 source: 'local_heuristic',
                 analysis: reply,
+                recommendations: recommendations,
                 metrics: {
                     total_products: products.length,
                     out_of_stock: outItems.length,

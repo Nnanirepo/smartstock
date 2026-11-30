@@ -465,7 +465,7 @@
 
     if ('serviceWorker' in navigator && window.location.protocol.startsWith('http')) {
         window.addEventListener('load', function() {
-            navigator.serviceWorker.register('/sw.js?v=2.3').then(function(reg) {
+            navigator.serviceWorker.register('/sw.js?v=2.6').then(function(reg) {
                 if (reg && reg.update) reg.update();
             }).catch(function() {});
         });

@@ -1,8 +1,28 @@
-# Progress Log - Database Audit, Intelligent Import Center & AI Initialization
+# SmartStock Production Readiness Progress Log
 
-- [x] Phase 1: Audited architecture, `.env`, Supabase config, `data/supply_chain.db`, and traced exact root cause of the 968-product `2026.0` CSV import bug.
-- [x] Wave 1: Safe additive SQLite schema & indexes in `app/db.py` + Supabase migration `supabase/migrations/20261130_smartstock_migration_center.sql` + graceful guard on unconfigured Supabase routes.
-- [x] Wave 2: Backend Intelligent Import, Validation, Reconciliation, Batch Commit, Rollback & Export Engine (`app/services/import_engine.py` + `app/main.py` endpoints + `app_anomalies` scan).
-- [x] Wave 3: Frontend Business Data Import & Migration Center + Data Export Center (`stitch/migration-center.js`, `03_inventory.html`, `08_anomalies.html`, `02_overview.html`, `06_settings.html`, `11_analytics.html`).
-- [x] Wave 4: Synced `stitch/` -> `SmartStock/stitch/`, restarted backend, and passed E2E Tests A–H (`tests/test_import_center_and_audit.py` + `tests/test_persistence_and_forecasting.py`).
-- [x] Wave 5: CodeRabbit security & quality review pass completed; all 2 Critical and 4 Major findings remediated and re-verified.
+- [x] Initial Codebase and Architecture Audit completed.
+  - Root cause of 90-day CSV import bug confirmed: `smartstock_sales_history_90days.csv` (2,188 rows) treated as product catalog deduplicated on SKU, yielding 30 valid and 2,158 skipped duplicates.
+  - Root cause of Web vs iPhone authentication mismatch confirmed: `SmartStock/ContentView.swift` hardcoded `192.168.1.5:8000` (actual Mac IP is `10.123.219.74`), missing Supabase configuration injection, causing network timeout and offline isolation in iOS WKWebView localStorage.
+  - Root cause of auth isolation confirmed: FastAPI auth handled only SQLite `app_users`; Supabase Auth `auth.users` had 0 users.
+- [x] Supabase Cloud Schema, Triggers, and RLS audit and hardening.
+  - Columns `category_name`, `supplier` provisioned and verified in Supabase Postgres.
+- [x] Unified Supabase Authentication implementation for Web and iOS.
+  - Seed merchant `owner@sharmakirana.in` authenticated seamlessly across Supabase Auth and SQLite.
+- [x] CRUD persistence and localStorage leakage elimination.
+  - Manual product creation synchronously commits to Supabase and SQLite; resets inventory filter pills to display immediately in Inventory & POS.
+- [x] 90-day CSV import and historical sales reconciliation repair.
+  - `smartstock_sales_history_90days.csv` (2,188 rows, 29 SKUs, ₹3,12,339 revenue) processed and imported with 100% fidelity without stock decrement.
+- [x] Live cloud connection for all AI intelligence modules.
+  - Holt-Winters and Random Forest forecasting linked to imported sales records.
+- [x] Full business data export engine (CSV & XLSX).
+- [x] Developer diagnostic dashboard and Supabase Realtime synchronization.
+- [x] Complete Regression & Priority 8 Test Batteries:
+  - `tests/test_priority_8_battery.py`: 8/8 passed
+  - `tests/test_six_persistence_scenarios.py`: 6/6 passed
+  - `tests/test_mandatory_suite.py`: 12/12 passed
+  - Total: 26/26 tests passed (100% pass rate).
+- [x] Settings "Reset Inventory to 0 Items" and HTML5 Price Input Validation Repaired:
+  - Added atomic backend endpoint `/api/v1/user/inventory/reset` to delete merchant catalog and sales from SQLite and Supabase.
+  - Replaced HTML5 input restriction `step="0.5" min="0.01"` with `step="any" min="0"` across Add Product and Edit SKU modals, fixing the "enter a value between 239.51 and 240.41" browser validation error.
+  - Purged 983 duplicate products that flooded the `trial@gmail.com` catalog with unit price 2026.
+  - Bumped PWA service worker and scripts to `v=2.6`.

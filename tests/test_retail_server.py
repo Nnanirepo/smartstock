@@ -339,11 +339,13 @@ def test_receive_po_skips_nonpositive_units(retail_client: TestClient):
     assert scarce_after == scarce_before
 
 
-def test_lazy_supabase_initialization():
+def test_lazy_supabase_initialization(monkeypatch):
     """SupabaseAppService instantiates lazily without raising until client is accessed."""
     service = SupabaseAppService()
     assert service._client is None
     # If keys are missing, accessing property raises informative ValueError
+    monkeypatch.setattr("app.services.supabase_service.SUPABASE_URL", "")
+    monkeypatch.setattr("app.services.supabase_service._supabase_admin_client", None)
     with pytest.raises(ValueError, match="must be configured"):
         _ = get_supabase_admin()
 

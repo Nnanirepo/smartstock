@@ -47,6 +47,7 @@ CANONICAL_FIELDS: dict[str, list[str]] = {
 # Token-priority mapping rules (prevents substring collisions like "sale_date" -> "selling_price")
 EXACT_SYNONYMS: dict[str, str] = {
     "sku": "sku",
+    "product_id": "sku",
     "item_code": "sku",
     "product_code": "sku",
     "sku_code": "sku",
@@ -59,6 +60,7 @@ EXACT_SYNONYMS: dict[str, str] = {
     "item_name": "product_name",
     "item": "product_name",
     "name": "product_name",
+    "product": "product_name",
     "description": "product_name",
     "title": "product_name",
     "brand": "brand",
@@ -69,15 +71,29 @@ EXACT_SYNONYMS: dict[str, str] = {
     "uom": "unit_of_measurement",
     "unit": "unit_of_measurement",
     "unit_of_measurement": "unit_of_measurement",
+    "unit_selling_price_inr": "selling_price",
+    "unit_selling_price": "selling_price",
+    "selling_price_inr": "selling_price",
+    "cost_price_inr": "purchase_cost",
+    "cost_price": "purchase_cost",
+    "purchase_price": "purchase_cost",
+    "purchase_rate": "purchase_cost",
+    "current_stock_qty": "current_stock",
+    "reorder_level_qty": "reorder_point",
+    "line_total_inr": "line_total",
+    "total_inr": "line_total",
+    "sale_id": "invoice_number",
+    "sale_no": "invoice_number",
+    "bill_id": "invoice_number",
     "selling_price": "selling_price",
     "sale_price": "selling_price",
+    "retail_price": "selling_price",
     "unit_price": "selling_price",
     "price": "selling_price",
     "mrp": "selling_price",
     "rate": "selling_price",
     "purchase_cost": "purchase_cost",
     "unit_cost": "purchase_cost",
-    "cost_price": "purchase_cost",
     "cost": "purchase_cost",
     "buy_price": "purchase_cost",
     "tax_pct": "tax_pct",
@@ -88,6 +104,7 @@ EXACT_SYNONYMS: dict[str, str] = {
     "current_stock": "current_stock",
     "stock_on_hand": "current_stock",
     "available_qty": "current_stock",
+    "available_stock": "current_stock",
     "inventory": "current_stock",
     "stock": "current_stock",
     "opening_stock": "current_stock",
@@ -96,6 +113,8 @@ EXACT_SYNONYMS: dict[str, str] = {
     "reorder_point": "reorder_point",
     "rop": "reorder_point",
     "min_stock": "reorder_point",
+    "minimum_stock": "reorder_point",
+    "alert_level": "reorder_point",
     "reorder_level": "reorder_point",
     "safety_stock": "safety_stock",
     "lead_time": "lead_time_days",
@@ -104,6 +123,7 @@ EXACT_SYNONYMS: dict[str, str] = {
     "supplier_name": "supplier",
     "vendor": "supplier",
     "vendor_name": "supplier",
+    "distributor": "supplier",
     "sale_date": "sale_date",
     "transaction_date": "sale_date",
     "bill_date": "sale_date",
@@ -119,6 +139,7 @@ EXACT_SYNONYMS: dict[str, str] = {
     "quantity_sold": "qty_sold",
     "units_sold": "qty_sold",
     "sales_quantity": "qty_sold",
+    "sale_quantity": "qty_sold",
     "sold_qty": "qty_sold",
     "units": "qty_sold",
     "qty": "qty_sold",
@@ -126,6 +147,8 @@ EXACT_SYNONYMS: dict[str, str] = {
     "line_total": "line_total",
     "total_amount": "line_total",
     "sale_amount": "line_total",
+    "bill_amount": "line_total",
+    "net_amount": "line_total",
     "amount": "line_total",
     "total": "line_total",
     "revenue": "line_total",
@@ -220,7 +243,7 @@ def detect_entity_type(mapped_fields: set[str], file_name: str = "") -> str:
         return "movements"
     if "po_number" in mapped_fields or "qty_purchased" in mapped_fields or "purchase" in fn:
         return "purchases"
-    if "sale_date" in mapped_fields or "qty_sold" in mapped_fields or "invoice_number" in mapped_fields:
+    if "sale_date" in mapped_fields or "qty_sold" in mapped_fields or "invoice_number" in mapped_fields or "line_total" in mapped_fields or "sales" in fn or "transaction" in fn:
         return "sales"
     if "customer_name" in mapped_fields and "sku" not in mapped_fields:
         return "customers"
@@ -555,9 +578,46 @@ def validate_and_reconcile_datasets(
                     matched_prod = name_index.get(pname.lower())
                     match_method = "name" if matched_prod else "unmatched"
                 if not matched_prod:
-                    unmatched_sales_skus.add(sku or pname)
-                    if not sku:
-                        sku = "SKU-" + hashlib.md5(pname.lower().encode("utf-8")).hexdigest()[:8].upper()
+                    auto_sku = sku or ("SKU-" + hashlib.md5(pname.lower().encode("utf-8")).hexdigest()[:8].upper())
+                    auto_price = unit_price if (unit_price is not None and unit_price > 0) else 50.0
+                    auto_cost = unit_cost if (unit_cost is not None and unit_cost > 0) else round(auto_price * 0.8, 2)
+                    auto_stock = int(round(parse_number(mapped.get("current_stock")) or 50))
+                    auto_rop = int(round(parse_number(mapped.get("reorder_point")) or 10))
+
+                    auto_prod_rec = {
+                        "entity": "products",
+                        "sku": auto_sku,
+                        "name": pname or auto_sku,
+                        "barcode": str(mapped.get("barcode") or "").strip().upper(),
+                        "brand": str(mapped.get("brand") or "").strip(),
+                        "category_name": str(mapped.get("category") or "Groceries & Household").strip() or "Groceries & Household",
+                        "unit_of_measurement": str(mapped.get("unit_of_measurement") or "unit").strip() or "unit",
+                        "unit_price": auto_price,
+                        "unit_cost": auto_cost,
+                        "tax_pct": 0.0,
+                        "stock_on_hand": auto_stock,
+                        "reorder_point": auto_rop,
+                        "safety_stock": 5,
+                        "lead_time_days": 3,
+                        "supplier": str(mapped.get("supplier") or "General Wholesale").strip() or "General Wholesale",
+                        "status": "active",
+                        "auto_extracted": True,
+                    }
+                    valid_records.append(auto_prod_rec)
+                    sku_index[auto_sku] = {
+                        "id": None,
+                        "sku": auto_sku,
+                        "name": auto_prod_rec["name"],
+                        "unit_price": auto_price,
+                        "unit_cost": auto_cost,
+                        "stock_on_hand": auto_stock,
+                        "reorder_point": auto_rop,
+                    }
+                    if pname:
+                        name_index[pname.lower()] = sku_index[auto_sku]
+                    matched_prod = sku_index[auto_sku]
+                    match_method = "auto_linked"
+                    uploaded_skus.add(auto_sku)
 
                 qty_int = int(round(qty))
                 if line_total is not None and line_total >= 0:
@@ -571,7 +631,8 @@ def validate_and_reconcile_datasets(
                     continue
 
                 final_cost = round(unit_cost, 2) if (unit_cost is not None and unit_cost >= 0) else (float(matched_prod["unit_cost"]) if matched_prod and matched_prod.get("unit_cost") is not None else None)
-                idem_key = _make_sale_idempotency_key(user_email, sku, sale_iso, qty_int, final_total, invoice_no)
+                effective_sku = sku or (matched_prod.get("sku") if matched_prod else "") or auto_sku or pname
+                idem_key = _make_sale_idempotency_key(user_email, effective_sku, sale_iso, qty_int, final_total, invoice_no)
 
                 if idem_key in existing_sale_keys or idem_key in seen_sale_keys_in_upload:
                     duplicate_records.append({"file": file_name, "row": row_num, "entity": entity, "sku": sku, "invoice": invoice_no, "reason": "Duplicate transaction (already imported or repeated in file)"})
@@ -1095,6 +1156,68 @@ def commit_import_records(
         (user_email,),
     )
     forecast_ready_skus = len(cursor.fetchall())
+
+    # 7. Synchronize committed dataset to hosted Supabase Cloud
+    try:
+        from app.services.supabase_service import SupabaseAppService
+        sb_svc = SupabaseAppService()
+        shop = sb_svc.resolve_user_shop(user_email)
+        if shop and shop.get("id"):
+            shop_id = shop["id"]
+            # Fetch all current products for this user to ensure complete synchronization with cloud
+            cursor.execute(
+                """SELECT id, sku, name, description, unit_price, unit_cost, stock_on_hand, safety_stock,
+                          reorder_point, lead_time_days, supplier, category_name, barcode, brand,
+                          unit_of_measurement, tax_pct, status
+                   FROM app_products WHERE user_email = ?""",
+                (user_email,),
+            )
+            all_current_prods = [dict(r) for r in cursor.fetchall()]
+            if all_current_prods:
+                sb_svc.upsert_products_batch(shop_id, all_current_prods)
+
+            # Map sku to product_id
+            sku_to_pid = {p["sku"].upper(): p["id"] for p in all_current_prods if p.get("sku")}
+
+            sales_to_push = [r for r in records if r.get("entity") == "sales"]
+            if sales_to_push:
+                tx_payload = []
+                item_payload = []
+                for s in sales_to_push:
+                    tx_id = str(uuid.uuid4())
+                    inv_no = s.get("invoice_number") or f"RCP-{s.get('idempotency_key', '')[:10]}"
+                    sku = str(s.get("sku") or "").strip().upper()
+                    matched_pid = sku_to_pid.get(sku)
+                    tx_payload.append({
+                        "id": tx_id,
+                        "shop_id": shop_id,
+                        "receipt_number": inv_no,
+                        "total_amount": float(s.get("sale_amount") or 0.0),
+                        "payment_method": s.get("payment_method") or "Cash",
+                        "sales_channel": s.get("sales_channel") or "POS",
+                        "idempotency_key": s.get("idempotency_key"),
+                        "created_at": s.get("timestamp"),
+                    })
+                    item_payload.append({
+                        "transaction_id": tx_id,
+                        "product_id": matched_pid if (matched_pid and len(str(matched_pid)) == 36) else None,
+                        "quantity": int(s.get("units") or 1),
+                        "unit_price": float(s.get("unit_price") or (float(s.get("sale_amount", 0)) / max(1, int(s.get("units") or 1)))),
+                        "subtotal": float(s.get("sale_amount") or 0.0),
+                    })
+                sb_svc.insert_sales_batch(shop_id, tx_payload, item_payload)
+
+            if anomalies_detected:
+                sb_svc.insert_anomalies_batch(shop_id, anomalies_detected)
+
+            sb_svc.insert_import_batch(shop_id, {
+                "mode": mode,
+                "file_names": file_names,
+                "summary": counts,
+                "rollback_snapshots": rollback_snapshots,
+            })
+    except Exception as sb_sync_err:
+        logger.warning("Supabase cloud sync notice during import commit: %s", sb_sync_err)
 
     return {
         "status": "ok",

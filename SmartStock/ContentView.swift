@@ -13,9 +13,14 @@ struct WebView: UIViewRepresentable {
         config.defaultWebpagePreferences.allowsContentJavaScript = true
         
         let apiScript = WKUserScript(
-            source: "window.__SMARTSTOCK_CONFIG__ = window.__SMARTSTOCK_CONFIG__ || {}; window.__SMARTSTOCK_CONFIG__.API_BASE_URL = 'http://192.168.1.5:8000';",
+            source: """
+            window.__SMARTSTOCK_CONFIG__ = window.__SMARTSTOCK_CONFIG__ || {};
+            window.__SMARTSTOCK_CONFIG__.SUPABASE_URL = 'https://txpvoqdecsjpmklelxdb.supabase.co';
+            window.__SMARTSTOCK_CONFIG__.SUPABASE_ANON_KEY = 'sb_publishable_DqASD4D7F49BYOwTNS9Q0w_ZgVLe4fZ';
+            window.__SMARTSTOCK_CONFIG__.API_BASE_URL = 'http://10.123.219.74:8000';
+            """,
             injectionTime: .atDocumentStart,
-            forMainFrameOnly: false
+            forMainFrameOnly: true
         )
         config.userContentController.addUserScript(apiScript)
         

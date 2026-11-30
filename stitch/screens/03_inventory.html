@@ -59,9 +59,9 @@
     })();
   </script>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-  <script src="../smartstock-bridge.js?v=2.2"></script>
+  <script src="../smartstock-bridge.js?v=2.8"></script>
   <script src="../editorial-shell.js"></script>
-  <script src="../migration-center.js"></script>
+  <script src="../migration-center.js?v=2.8"></script>
 </head>
 <body class="min-h-screen antialiased">
 
@@ -107,12 +107,11 @@
               <select id="category-filter-select" onchange="SmartStock.filterByCategory(this.value)"
                 class="ed-input w-full h-10 appearance-none pl-3.5 pr-8 font-medium cursor-pointer">
                 <option value="all">All Categories</option>
-                <option value="pantry">Pantry &amp; Larder</option>
-                <option value="grocer">Groceries &amp; Staples</option>
-                <option value="home">Home &amp; Ceramics</option>
-                <option value="care">Body &amp; Personal Care</option>
-                <option value="apparel">Apparel &amp; Textiles</option>
-                <option value="general">General</option>
+                <option value="Groceries & Grains">Groceries &amp; Grains</option>
+                <option value="Oils & Spices">Oils &amp; Spices</option>
+                <option value="Packaged Foods & Dairy">Packaged Foods &amp; Dairy</option>
+                <option value="Personal & Home Care">Personal &amp; Home Care</option>
+                <option value="General">General &amp; Household</option>
               </select>
               <span class="material-symbols-outlined absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none text-[18px]" style="color:var(--text-muted);">expand_more</span>
             </div>
@@ -310,22 +309,147 @@
       `;
     };
 
-    window.SmartStockPageRender = function(products) {
-      window.SmartStockCatalogCache = Array.isArray(products) ? products : [];
+    function renderInventoryList(products) {
+      const inventoryList = document.getElementById('inventory-list');
+      if (!inventoryList) return;
+      if (!Array.isArray(products) || products.length === 0) {
+        inventoryList.innerHTML = `
+          <div class="ed-sheet p-10 text-center space-y-3">
+            <span class="material-symbols-outlined text-[36px]" style="color:var(--text-muted);">inventory_2</span>
+            <h3 class="font-semibold text-base" style="color:var(--text-primary);">No Products in Inventory</h3>
+            <p class="text-xs max-w-sm mx-auto" style="color:var(--text-secondary);">Your catalog is currently empty. Add products manually or import a spreadsheet.</p>
+            <div class="flex items-center justify-center gap-2 pt-2">
+              <button onclick="SmartStock.openAddProductModal()" class="ed-btn-primary cursor-pointer">+ Add Product</button>
+              <button onclick="SmartStock.openImportModal()" class="ed-btn-secondary cursor-pointer">Import File (CSV)</button>
+            </div>
+          </div>
+        `;
+        window.inspectCatalogItem(null);
+        return;
+      }
+
+      inventoryList.innerHTML = products.map(function(p) {
+        const stock = Number(p.stock_on_hand) || 0;
+        const rop = Number(p.reorder_point ?? 10);
+        const isZero = stock === 0;
+        const isLow = stock <= rop && !isZero;
+        const statusKey = isZero ? 'zero' : (isLow ? 'low' : 'healthy');
+        const statusBadge = isZero 
+          ? '<span class="ed-badge ed-badge-danger">Out of Stock</span>'
+          : (isLow 
+            ? '<span class="ed-badge ed-badge-warning">Low Stock</span>'
+            : '<span class="ed-badge ed-badge-success">Healthy</span>');
+
+        const e = (SmartStock && SmartStock.escapeHtml) ? SmartStock.escapeHtml : function(s) { return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); };
+        const attrId = (SmartStock && SmartStock.escapeJsAttr) ? SmartStock.escapeJsAttr(p.id) : String(p.id || '').replace(/'/g, "\\'");
+
+        return `
+          <div class="inventory-card ed-sheet p-3.5 relative overflow-hidden transition-all cursor-pointer"
+               data-id="${e(p.id)}"
+               data-status="${statusKey}"
+               data-stock="${stock}"
+               data-reorder="${rop}"
+               data-category="${e((p.category_name || 'General').toLowerCase())}"
+               data-price="${p.unit_price || 0}"
+               data-name="${e((p.name || '').toLowerCase())}"
+               data-sku="${e((p.sku || '').toLowerCase())}">
+            <div class="flex items-start justify-between gap-2">
+              <div class="flex items-start gap-2.5 min-w-0 flex-1">
+                <label class="cursor-pointer relative flex items-center pt-0.5" onclick="event.stopPropagation()">
+                  <input type="checkbox" class="item-checkbox w-4 h-4 rounded text-primary accent-[#0b3127] cursor-pointer" data-id="${e(p.id)}" onchange="SmartStock.onItemSelectChange()">
+                </label>
+                <div class="min-w-0 flex-1">
+                  <div class="flex items-center gap-1.5 text-xs" style="color:var(--text-secondary);">
+                    <span class="font-mono text-[11px] font-semibold">${e(p.sku || 'SKU')}</span>
+                    <span>•</span>
+                    <span>${e(p.category_name || 'General')}</span>
+                  </div>
+                  <h3 class="font-bold text-sm truncate mt-0.5" style="color:var(--text-primary);">${e(p.name)}</h3>
+                  <div class="flex items-center gap-3 text-xs mt-1" style="color:var(--text-secondary);">
+                    <span>Price: <b style="color:var(--text-primary);">${(SmartStock && SmartStock.formatINR) ? SmartStock.formatINR(p.unit_price) : '₹' + p.unit_price}</b></span>
+                    <span>Cost: <span>${(SmartStock && SmartStock.formatINR) ? SmartStock.formatINR(p.unit_cost) : '₹' + p.unit_cost}</span></span>
+                  </div>
+                </div>
+              </div>
+              <div class="shrink-0 flex flex-col items-end">
+                ${statusBadge}
+              </div>
+            </div>
+
+            <div class="grid grid-cols-3 gap-2 mt-3 p-2 rounded-lg text-center" style="background:var(--bg-subtle);">
+              <div>
+                <span class="block text-[10px] uppercase font-semibold" style="color:var(--text-muted);">Stock</span>
+                <span class="font-bold text-sm ${isZero ? 'text-red-500' : (isLow ? 'text-amber-500' : 'text-emerald-500')}">${stock}</span>
+              </div>
+              <div>
+                <span class="block text-[10px] uppercase font-semibold" style="color:var(--text-muted);">Reorder At</span>
+                <span class="font-semibold text-sm" style="color:var(--text-primary);">${rop}</span>
+              </div>
+              <div>
+                <span class="block text-[10px] uppercase font-semibold" style="color:var(--text-muted);">Valuation</span>
+                <span class="font-bold text-sm" style="color:var(--text-primary);">${(SmartStock && SmartStock.formatINR) ? SmartStock.formatINR(stock * (p.unit_price || 0)) : '₹' + (stock * (p.unit_price || 0))}</span>
+              </div>
+            </div>
+
+            <div class="flex items-center justify-between gap-2 mt-2.5 pt-2 border-t ed-rule">
+              <div class="flex items-center gap-1">
+                <button type="button" onclick="event.stopPropagation(); SmartStock.openEditProductModal('${attrId}')" class="p-1.5 rounded-lg hover:bg-black/5 dark:hover:bg-white/5 text-xs cursor-pointer" title="Edit Item & Reorder Point">
+                  <span class="material-symbols-outlined text-[17px]">edit</span>
+                </button>
+                <button type="button" onclick="event.stopPropagation(); SmartStock.deleteProduct('${attrId}')" class="p-1.5 rounded-lg hover:bg-red-500/10 text-xs cursor-pointer" style="color:var(--status-danger);" title="Delete Product">
+                  <span class="material-symbols-outlined text-[17px]">delete</span>
+                </button>
+              </div>
+              <div class="flex items-center gap-2">
+                <button type="button" onclick="event.stopPropagation(); SmartStock.updateStock('${attrId}', -1)" class="ed-btn-secondary py-1 px-2.5 text-xs flex items-center gap-1 cursor-pointer">
+                  <span class="material-symbols-outlined text-[15px]">remove_circle_outline</span>
+                  <span>-1 Sell</span>
+                </button>
+                <button type="button" onclick="event.stopPropagation(); SmartStock.updateStock('${attrId}', 10)" class="ed-btn-primary py-1 px-2.5 text-xs flex items-center gap-1 cursor-pointer">
+                  <span class="material-symbols-outlined text-[15px]">add_circle</span>
+                  <span>+10 Stock</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        `;
+      }).join('');
+
       document.querySelectorAll('#inventory-list .inventory-card').forEach(function(card) {
-        card.style.cursor = 'pointer';
         card.addEventListener('click', function(ev) {
           if (ev.target && ev.target.closest('button, input, label')) return;
           const pid = card.getAttribute('data-id');
           window.inspectCatalogItem(pid);
         });
       });
-      if (window.SmartStockCatalogCache.length > 0) {
-        window.inspectCatalogItem(window.SmartStockCatalogCache[0].id);
+
+      if (products.length > 0) {
+        window.inspectCatalogItem(products[0].id);
       } else {
         window.inspectCatalogItem(null);
       }
+    }
+
+    window.SmartStockPageRender = function(products) {
+      window.SmartStockCatalogCache = Array.isArray(products) ? products : [];
+      renderInventoryList(window.SmartStockCatalogCache);
     };
+
+    // Ensure immediate rendering even if DOM ready fired before script evaluation
+    if (window.SmartStock && typeof window.SmartStock.getProducts === 'function') {
+      window.SmartStock.getProducts().then(function(prods) {
+        if (prods && prods.length > 0) {
+          window.SmartStockPageRender(prods);
+        }
+      });
+    }
+
+    // Listen to real-time or mutation catalog updates
+    document.addEventListener('smartstock:catalog-updated', function(ev) {
+      if (ev.detail && ev.detail.products) {
+        window.SmartStockPageRender(ev.detail.products);
+      }
+    });
   </script>
 </body>
 </html>

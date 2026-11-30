@@ -42,5 +42,8 @@ htmlcov/
 .ruff_cache/
 node_modules/
 test-results/
+backups/
+*.png
+bin/
 
 

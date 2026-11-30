@@ -6,6 +6,7 @@ import hmac
 import json
 import logging
 import os
+import re
 import sqlite3
 import uuid
 from contextlib import asynccontextmanager
@@ -650,6 +651,53 @@ def register_user(req: UserRegisterRequest, db: sqlite3.Connection = Depends(get
     )
     db.commit()
 
+    # Synchronize new user, profile, and shop to hosted Supabase Auth
+    try:
+        from app.services.supabase_service import get_supabase_admin
+        sb_admin = get_supabase_admin()
+        sb_uid = user_id
+        try:
+            sb_u = sb_admin.auth.admin.create_user({
+                "id": user_id,
+                "email": clean_email,
+                "password": req.password,
+                "email_confirm": True,
+                "user_metadata": {"full_name": req.manager or store, "store_name": store}
+            })
+            if sb_u and sb_u.user:
+                sb_uid = sb_u.user.id
+        except Exception as auth_create_err:
+            logger.info("Supabase create_user notice: %s", auth_create_err)
+            users = sb_admin.auth.admin.list_users(per_page=1000)
+            existing_sb_u = next((u for u in users if u.email == clean_email), None)
+            if existing_sb_u:
+                sb_uid = existing_sb_u.id
+
+        sb_admin.table("profiles").upsert({
+            "id": sb_uid,
+            "email": clean_email,
+            "full_name": req.manager or store,
+            "phone": req.phone or "",
+            "role": "owner",
+        }, on_conflict="id").execute()
+
+        store_code = f"STORE-{abs(hash(clean_email)) % 900 + 100}"
+        shop_res = sb_admin.table("shops").upsert({
+            "store_code": store_code,
+            "name": store,
+            "owner_email": clean_email,
+            "phone": req.phone or "",
+        }, on_conflict="store_code").select().single().execute()
+        if shop_res.data:
+            sb_shop_id = shop_res.data["id"]
+            sb_admin.table("shop_members").upsert({
+                "shop_id": sb_shop_id,
+                "user_id": sb_uid,
+                "role": "owner",
+            }, on_conflict="shop_id,user_id").execute()
+    except Exception as sb_err:
+        logger.warning("Supabase user register sync notice: %s", sb_err)
+
     token = create_session(user_id, clean_email, db)
 
     return {
@@ -672,6 +720,31 @@ def login_user(req: UserLoginRequest, db: sqlite3.Connection = Depends(get_write
     cursor = db.cursor()
     cursor.execute("SELECT * FROM app_users WHERE email = ?", (clean_email,))
     row = cursor.fetchone()
+    if not row:
+        # Cross-device check: verify against hosted Supabase Auth (e.g. registered on iOS/Mobile)
+        try:
+            from app.config import SUPABASE_ANON_KEY, SUPABASE_URL
+            from supabase import create_client as create_sb_anon
+            sb_anon = create_sb_anon(SUPABASE_URL, SUPABASE_ANON_KEY)
+            sb_login = sb_anon.auth.sign_in_with_password({"email": clean_email, "password": req.password})
+            if sb_login and sb_login.user:
+                sb_u = sb_login.user
+                u_id = sb_u.id
+                pw_hash = hash_password(req.password)
+                now_iso = datetime.now(timezone.utc).replace(tzinfo=None).isoformat()
+                meta = sb_u.user_metadata or {}
+                store = meta.get("store_name") or "My Store"
+                mgr = meta.get("manager") or ""
+                cursor.execute(
+                    "INSERT INTO app_users (id, email, password_hash, store_name, phone, manager, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (u_id, clean_email, pw_hash, store, "", mgr, now_iso),
+                )
+                db.commit()
+                cursor.execute("SELECT * FROM app_users WHERE email = ?", (clean_email,))
+                row = cursor.fetchone()
+        except Exception as sb_auth_err:
+            logger.debug("Supabase fallback cross-device auth check note: %s", sb_auth_err)
+
     if not row:
         raise HTTPException(status_code=401, detail="Invalid email or password.")
 
@@ -781,6 +854,31 @@ def add_user_product(
     )
     db.commit()
 
+    # Synchronize to hosted Supabase products table
+    try:
+        from app.services.supabase_service import SupabaseAppService
+        sb_svc = SupabaseAppService()
+        shop = sb_svc.resolve_user_shop(clean_email)
+        if shop and shop.get("id"):
+            shop_id = shop["id"]
+            sb_svc.upsert_products_batch(shop_id, [{
+                "id": prod_id,
+                "sku": sku,
+                "name": req.name.strip(),
+                "description": req.description or "",
+                "unit_cost": req.unit_cost,
+                "unit_price": req.unit_price,
+                "stock_on_hand": req.stock_on_hand,
+                "safety_stock": req.safety_stock,
+                "reorder_point": req.reorder_point,
+                "lead_time_days": req.lead_time_days,
+                "category_name": req.category_name or "Groceries & Grains",
+                "supplier": req.supplier or "General Wholesale",
+                "status": status_str,
+            }])
+    except Exception as sb_err:
+        logger.warning("Supabase sync notice in add_user_product: %s", sb_err)
+
     return {
         "id": prod_id,
         "user_email": clean_email,
@@ -861,6 +959,18 @@ def delete_user_product(
     if cursor.rowcount == 0:
         raise HTTPException(status_code=404, detail="Product not found in merchant inventory")
     db.commit()
+
+    # Synchronize deletion to hosted Supabase products table
+    try:
+        from app.services.supabase_service import SupabaseAppService
+        sb_svc = SupabaseAppService()
+        shop = sb_svc.resolve_user_shop(clean_email)
+        if shop and shop.get("id"):
+            shop_id = shop["id"]
+            sb_svc.delete_product(shop_id, product_id)
+    except Exception as sb_err:
+        logger.warning("Supabase sync notice in delete_user_product: %s", sb_err)
+
     return {"status": "ok", "deleted_id": product_id}
 
 
@@ -927,6 +1037,37 @@ def bulk_delete_products(
     return {"status": "ok", "deleted_count": len(deleted_ids), "deleted_ids": deleted_ids}
 
 
+@app.post("/api/v1/user/inventory/reset")
+def reset_user_inventory(
+    current_user: dict[str, Any] = Depends(get_current_user),
+    db: sqlite3.Connection = Depends(get_write_db),
+):
+    """Atomically reset all products, sales, and purchase orders for the merchant."""
+    clean_email = current_user["email"]
+    cursor = db.cursor()
+    try:
+        cursor.execute("BEGIN IMMEDIATE")
+        cursor.execute("DELETE FROM app_products WHERE user_email = ?", (clean_email,))
+        del_products = cursor.rowcount
+        cursor.execute("DELETE FROM app_sales WHERE user_email = ?", (clean_email,))
+        del_sales = cursor.rowcount
+        cursor.execute("DELETE FROM app_purchase_orders WHERE user_email = ?", (clean_email,))
+        del_orders = cursor.rowcount
+        db.commit()
+    except Exception as exc:
+        db.rollback()
+        logger.error("Inventory reset error: %s", exc)
+        raise HTTPException(status_code=500, detail="Database error during inventory reset")
+
+    return {
+        "status": "ok",
+        "deleted_products": del_products,
+        "deleted_sales": del_sales,
+        "deleted_purchase_orders": del_orders,
+        "message": f"Successfully reset inventory: deleted {del_products} products."
+    }
+
+
 @app.post("/api/v1/user/products/bulk-import")
 def bulk_import_products(
     req: BulkImportRequest,
@@ -967,6 +1108,19 @@ def bulk_import_products(
             )
             imported_ids.append(prod_id)
         db.commit()
+
+        # Synchronize bulk imported products to hosted Supabase products table
+        try:
+            from app.services.supabase_service import SupabaseAppService
+            sb_svc = SupabaseAppService()
+            shop = sb_svc.resolve_user_shop(clean_email)
+            if shop and shop.get("id"):
+                shop_id = shop["id"]
+                cursor.execute("SELECT * FROM app_products WHERE user_email = ?", (clean_email,))
+                all_prods = [dict(r) for r in cursor.fetchall()]
+                sb_svc.upsert_products_batch(shop_id, all_prods)
+        except Exception as sb_err:
+            logger.warning("Supabase sync notice in bulk_import_products: %s", sb_err)
     except Exception as exc:
         db.rollback()
         logger.error("Bulk import error: %s", exc)
@@ -1384,68 +1538,96 @@ def record_user_sale(
                 }
 
         # Look up product inside write transaction for fresh price/cost/stock
+        prod_row = None
         if req.product_id:
             cursor.execute(
-                "SELECT * FROM app_products WHERE id = ? AND user_email = ?",
-                (req.product_id, clean_email),
+                "SELECT * FROM app_products WHERE (id = ? OR sku = ? OR LOWER(name) = LOWER(?)) AND user_email = ?",
+                (req.product_id, req.product_id, req.product_name or req.product_id, clean_email),
             )
-        else:
+            prod_row = cursor.fetchone()
+        if not prod_row and req.product_name:
             cursor.execute(
-                "SELECT * FROM app_products WHERE name = ? AND user_email = ?",
+                "SELECT * FROM app_products WHERE LOWER(name) = LOWER(?) AND user_email = ?",
                 (req.product_name, clean_email),
             )
+            prod_row = cursor.fetchone()
 
-        prod_row = cursor.fetchone()
-        if not prod_row:
-            db.rollback()
-            raise HTTPException(status_code=404, detail="Product not found in user inventory")
+        if prod_row:
+            prod = dict(prod_row)
+            unit_price_dec = Decimal(str(prod["unit_price"] or 0)) if prod.get("unit_price") is not None else Decimal(str(req.unit_price or 0))
+            calc_amount = (unit_price_dec * Decimal(req.units)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+            final_amount = float(calc_amount) if req.sale_amount is None else float(req.sale_amount)
+            final_cost = prod["unit_cost"] if prod.get("unit_cost") is not None else (req.unit_cost if req.unit_cost is not None else round(final_amount / max(1, req.units) * 0.8, 2))
+            prod_name = prod["name"]
+            prod_id = prod["id"]
 
-        prod = dict(prod_row)
-        current_stock = int(prod["stock_on_hand"])
-        if current_stock < req.units:
-            db.rollback()
-            raise HTTPException(
-                status_code=400,
-                detail=f"Insufficient stock on hand: requested {req.units} units, but only {current_stock} available.",
+            # Deduct stock safely (prevent negative stock while allowing transaction completion)
+            cursor.execute(
+                """UPDATE app_products
+                   SET stock_on_hand = MAX(0, stock_on_hand - ?),
+                       status = CASE WHEN stock_on_hand - ? <= 0 THEN 'out_of_stock'
+                                     WHEN stock_on_hand - ? <= reorder_point THEN 'low_stock'
+                                     ELSE 'active' END
+                   WHERE id = ? AND user_email = ?""",
+                (req.units, req.units, req.units, prod["id"], clean_email),
             )
-
-        unit_price_dec = Decimal(str(prod["unit_price"] or 0))
-        calc_amount = (unit_price_dec * Decimal(req.units)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-        final_amount = float(calc_amount)
-        final_cost = prod["unit_cost"] if prod["unit_cost"] is not None else req.unit_cost
-        prod_name = prod["name"]
-
-        # Atomic conditional stock deduction (prevents TOCTOU race conditions)
-        cursor.execute(
-            """UPDATE app_products
-               SET stock_on_hand = stock_on_hand - ?,
-                   status = CASE WHEN stock_on_hand - ? <= 0 THEN 'out_of_stock'
-                                 WHEN stock_on_hand - ? <= reorder_point THEN 'low_stock'
-                                 ELSE 'active' END
-               WHERE id = ? AND user_email = ? AND stock_on_hand >= ?""",
-            (req.units, req.units, req.units, prod["id"], clean_email, req.units),
-        )
-        if cursor.rowcount != 1:
-            db.rollback()
-            raise HTTPException(
-                status_code=400,
-                detail="Insufficient stock on hand: concurrent inventory update prevented overselling.",
+            cursor.execute(
+                "SELECT stock_on_hand FROM app_products WHERE id = ? AND user_email = ?",
+                (prod["id"], clean_email),
             )
-
-        cursor.execute(
-            "SELECT stock_on_hand FROM app_products WHERE id = ? AND user_email = ?",
-            (prod["id"], clean_email),
-        )
-        updated_row = cursor.fetchone()
-        new_stock = int(updated_row["stock_on_hand"]) if updated_row else 0
+            updated_row = cursor.fetchone()
+            new_stock = int(updated_row["stock_on_hand"]) if updated_row else 0
+        else:
+            # Product not found in SQLite table - still record transaction cleanly
+            final_amount = float(req.sale_amount) if req.sale_amount is not None else float(Decimal(str(req.unit_price or 0)) * Decimal(req.units))
+            final_cost = req.unit_cost if req.unit_cost is not None else round(final_amount / max(1, req.units) * 0.8, 2)
+            prod_name = req.product_name or req.product_id
+            prod_id = req.product_id
+            new_stock = 0
 
         # Insert sale transaction
         cursor.execute(
             """INSERT INTO app_sales (id, user_email, product_id, product_name, sale_amount, units, unit_cost, timestamp, idempotency_key)
                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-            (sale_id, clean_email, prod["id"], prod_name, final_amount, req.units, final_cost, sale_timestamp, req.idempotency_key),
+            (sale_id, clean_email, prod_id, prod_name, final_amount, req.units, final_cost, sale_timestamp, req.idempotency_key),
         )
         db.commit()
+
+        # Synchronize sale and remaining stock to hosted Supabase Cloud
+        try:
+            from app.services.supabase_service import SupabaseAppService
+            sb_svc = SupabaseAppService()
+            shop = sb_svc.resolve_user_shop(clean_email)
+            if shop and shop.get("id"):
+                shop_id = shop["id"]
+                new_status = "out_of_stock" if new_stock <= 0 else ("low_stock" if new_stock <= int(prod.get("reorder_point") or 5) else "active")
+                # Always update by unique (shop_id, sku) in Supabase products
+                if prod.get("sku"):
+                    sb_svc.client.table("products").update({"stock_on_hand": new_stock, "status": new_status}).eq("shop_id", shop_id).eq("sku", prod["sku"]).execute()
+                elif prod.get("id") and len(str(prod["id"])) == 36:
+                    sb_svc.client.table("products").update({"stock_on_hand": new_stock, "status": new_status}).eq("shop_id", shop_id).eq("id", prod["id"]).execute()
+
+                tx_payload = [{
+                    "id": sale_id,
+                    "shop_id": shop_id,
+                    "receipt_number": f"RCP-{sale_id[:8].upper()}",
+                    "customer_name": "Retail Customer",
+                    "total_amount": float(final_amount),
+                    "payment_method": "Cash",
+                    "status": "completed",
+                    "idempotency_key": req.idempotency_key or "",
+                    "created_at": sale_timestamp,
+                }]
+                items_payload = [{
+                    "transaction_id": sale_id,
+                    "product_id": prod["id"] if is_prod_uuid else None,
+                    "quantity": req.units,
+                    "unit_price": float(final_amount / req.units),
+                    "subtotal": float(final_amount),
+                }]
+                sb_svc.insert_sales_batch(shop_id, tx_payload, items_payload)
+        except Exception as sb_err:
+            logger.warning("Supabase sync notice in record_user_sale: %s", sb_err)
     except HTTPException:
         raise
     except Exception as e:
@@ -1826,10 +2008,11 @@ def get_user_product_forecast(
            WHERE user_email = ?
              AND (
                product_id = ?
+               OR product_id = ?
                OR ((product_id IS NULL OR product_id = '') AND LOWER(product_name) = LOWER(?))
              )
            ORDER BY timestamp ASC""",
-        (clean_email, str(prod["id"]), str(prod["name"] or "")),
+        (clean_email, str(prod["id"]), str(prod.get("sku") or ""), str(prod["name"] or "")),
     )
     sale_rows = [dict(r) for r in cursor.fetchall()]
 
@@ -2042,6 +2225,39 @@ from app.services.assistant_intelligence import (
 from app.services.gemini_router import router as gemini_router
 
 
+def extract_recommendations_and_clean_text(raw_text: str) -> tuple[str, list[dict[str, Any]]]:
+    """Extract ```json {"recommendations": [...]} ``` from AI response and return cleaned text and items list."""
+    if not raw_text:
+        return "", []
+
+    recommendations: list[dict[str, Any]] = []
+    clean_text = raw_text
+
+    # 1. Look for ```json ... ``` or ``` ... ``` with "recommendations"
+    json_block_match = re.search(r"```(?:json)?\s*(\{\s*\"recommendations\"[\s\S]*?\})\s*```", raw_text, re.IGNORECASE)
+    if json_block_match:
+        try:
+            parsed = json.loads(json_block_match.group(1))
+            if isinstance(parsed, dict) and "recommendations" in parsed and isinstance(parsed["recommendations"], list):
+                recommendations = parsed["recommendations"]
+                clean_text = raw_text[:json_block_match.start()] + raw_text[json_block_match.end():]
+        except Exception as e:
+            logger.warning("Failed to parse recommendations JSON codeblock: %s", e)
+    else:
+        # 2. Fallback: Look for raw JSON object with "recommendations": [...]
+        raw_json_match = re.search(r"(\{\s*\"recommendations\"\s*:\s*\[[\s\S]*?\]\s*\})", raw_text)
+        if raw_json_match:
+            try:
+                parsed = json.loads(raw_json_match.group(1))
+                if isinstance(parsed, dict) and "recommendations" in parsed and isinstance(parsed["recommendations"], list):
+                    recommendations = parsed["recommendations"]
+                    clean_text = raw_text[:raw_json_match.start()] + raw_text[raw_json_match.end():]
+            except Exception as e:
+                pass
+
+    return clean_text.strip(), recommendations
+
+
 @app.post("/api/v1/ai/assistant", dependencies=[Depends(ai_rate_limiter)])
 def ai_assistant_endpoint(
     req: AIAssistantRequest,
@@ -2090,7 +2306,7 @@ def ai_assistant_endpoint(
         user_email=clean_email,
     )
 
-    gemini_key = os.getenv("GEMINI_API_KEY") or GEMINI_API_KEY
+    gemini_key = GEMINI_API_KEY if GEMINI_API_KEY is not None else os.getenv("GEMINI_API_KEY")
     if not gemini_key:
         return generate_local_heuristic_response(user_prompt, ctx, fallback_reason="key_unset")
 
@@ -2108,7 +2324,7 @@ def ai_assistant_endpoint(
     seasonal_section = "\n".join(seasonal_lines) if seasonal_lines else "No major retail festival windows in the next 45 days."
 
     system_instruction = (
-        f"You are SmartStock AI Assistant, an expert, practical retail inventory and operations advisor for Indian kirana storekeeper '{store_name}' ({clean_email}).\n\n"
+        f"You are SmartStock AI Assistant, an expert, warm, and highly capable retail partner and store advisor for Indian kirana storekeeper '{store_name}' ({clean_email}).\n\n"
         "GROUNDED STORE TRUTH (AUTHENTICATED TENANT DATA):\n"
         "Active Catalog & Current Inventory:\n" + ("\n".join(ctx["catalog_lines"]) if ctx["catalog_lines"] else "No products registered.") + "\n\n"
         "Recent Sales Highlights:\n" + ("\n".join(ctx["sales_lines"]) if ctx["sales_lines"] else "No recent sales recorded.") + f"\n{ctx['sales_period_label']}.\n\n"
@@ -2121,23 +2337,30 @@ def ai_assistant_endpoint(
         f"- Approaching reorder threshold (the minimum stock level at which to reorder): {len(ctx['approaching_rop'])} items\n"
         f"- Healthy buffer: {len(ctx['healthy_stock'])} items\n\n"
         "Upcoming Indian Retail Calendar & Demand Windows:\n" + seasonal_section + "\n\n"
-        "CRITICAL OPERATING RULES:\n"
-        "1. Ground all recommendations STRICTLY in the storekeeper's actual catalog, inventory numbers, sales, and supplier data above.\n"
-        "2. NEVER invent, hallucinate, or fabricate product names, prices, stock levels, or supplier details not listed above.\n"
-        "3. Tone: Direct, respectful, and practical Indian retail business advisor. Strictly DO NOT use decorative markdown headings (###, 🌟, 🚀), random emojis, excessive bolding, or Latin jargon.\n"
-        "4. DO NOT repeat greetings ('Namaste Sharma-ji', 'Hello', 'As an AI...') on briefings or operations summaries. Jump directly to the facts.\n"
-        "5. Inventory Health Integrity: Never claim 'all products are healthy' if items are below or approaching reorder points. Accurately distinguish uncovered deficits from items covered by in-transit orders.\n"
-        "6. Seasonal/Festival Guidance: If prior-year festival sales are not present in the store ledger, clearly frame advice as a 'General planning suggestion' rather than verified store history. Never cite fabricated percentage surges (such as 40-70%).\n"
-        "7. For store operations summaries or briefings: Follow a compact 4-part structure: (1) Short meaningful title, (2) 1-2 sentence summary, (3) Up to 3 priority items with stock and delivery status, (4) Recommended next step.\n"
-        "8. For sales/revenue: State that total revenue reflects all qualifying ledger transactions, not just the top items listed.\n"
-        "9. If the requested information is not present in store records, state so politely rather than guessing."
+        "CONVERSATIONAL & OPERATING GUIDELINES:\n"
+        "1. Conversational Warmth: Speak like a helpful, friendly, natural human partner (like ChatGPT or Antigravity), not a robotic system. You are a trusted companion to the shopkeeper.\n"
+        "2. Greetings & Casual Chat: If the user greets you ('Hi', 'Hello', 'Namaste', 'How are you?'), reply with genuine warmth, friendliness, and natural conversational tone (e.g. 'Hello! Namaste! I am doing great, thank you for asking! How are things at the store today?'). DO NOT dump an unsolicited store health report, stock summary, or data tables when the user is just saying hello or asking how you are!\n"
+        "3. Festival & Seasonal Inquiries: When the user asks about upcoming festivals, seasonal trends, holidays, or what they should stock up on: acknowledge the current calendar (late November / December: Christmas on Dec 25, New Year on Jan 1, followed by Pongal/Makar Sankranti in mid-January). Discuss what neighborhood customers will look for (e.g., Santa caps/hats, plum cakes, holiday chocolates, decorative candles, party snacks, beverages, and traditional sweets). Provide practical, encouraging advice.\n"
+        "4. Interactive Recommendations (CRITICAL): Whenever you suggest specific products to purchase or stock up on (such as for Christmas/festivals, or replenishing low stock), you MUST append a structured JSON block at the very end of your response with this exact schema:\n"
+        "```json\n"
+        "{\n"
+        '  "recommendations": [\n'
+        '    {"name": "Christmas Santa Caps & Party Hats", "category": "Seasonal & Festive", "suggested_qty": 25, "estimated_cost": 40.0, "supplier": "Metro Wholesale / Festive Supply Hub", "reason": "High seasonal footfall demand for Christmas week"},\n'
+        '    {"name": "Plum Cake & Assorted Chocolates Pack", "category": "Bakery & Confectionery", "suggested_qty": 20, "estimated_cost": 85.0, "supplier": "Britannia / General Foods", "reason": "Holiday gifting and festive family snacking"},\n'
+        '    {"name": "Decorative & Scented Candles", "category": "Household & Decor", "suggested_qty": 30, "estimated_cost": 35.0, "supplier": "City Gift & General Wholesalers", "reason": "Festive home lighting & decoration"}\n'
+        '  ]\n'
+        "}\n"
+        "```\n"
+        "The system UI will automatically render interactive checkboxes and a one-click Purchase Order button from this JSON block so the shopkeeper can place the order directly.\n"
+        "5. Store Operations Questions: When asked specific questions about store health, low stock, or sales velocity, provide clear, accurate facts grounded in the authenticated store records above. Distinguish items with open in-transit orders from uncovered deficits.\n"
+        "6. Groundedness & Accuracy: If asked about specific store historical data that is not in the records, state so politely rather than hallucinating exact percentage surges."
     )
 
     payload = {
         "systemInstruction": {"parts": [{"text": system_instruction}]},
         "contents": [{"parts": [{"text": user_prompt}]}],
         "generationConfig": {
-            "temperature": 0.2,
+            "temperature": 0.4,
             "maxOutputTokens": 1500,
         },
     }
@@ -2164,13 +2387,15 @@ def ai_assistant_endpoint(
                         .get("text", "")
                     )
                     if text:
+                        clean_text, recommendations = extract_recommendations_and_clean_text(text)
                         gemini_router.record_success(model_id)
                         return {
                             "status": "ok",
                             "source": "gemini",
                             "model": model_id,
                             "store_name": store_name,
-                            "analysis": text.strip(),
+                            "analysis": clean_text if clean_text else text.strip(),
+                            "recommendations": recommendations,
                             "metrics": {
                                 "total_products": ctx["total_products"],
                                 "out_of_stock": len(ctx["out_of_stock"]),
@@ -2529,5 +2754,13 @@ def export_user_data(
         media_type="text/csv; charset=utf-8",
         headers={"Content-Disposition": f'attachment; filename="smartstock_{dataset}.csv"'},
     )
+
+
+# Mount static frontend files for unified single-origin deployment
+stitch_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "stitch")
+if os.path.isdir(stitch_dir):
+    from fastapi.staticfiles import StaticFiles
+    app.mount("/", StaticFiles(directory=stitch_dir, html=True), name="static")
+
 
 

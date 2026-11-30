@@ -52,7 +52,7 @@
     })();
   </script>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-  <script src="../smartstock-bridge.js?v=2.2"></script>
+  <script src="../smartstock-bridge.js?v=2.8"></script>
   <script src="../editorial-shell.js"></script>
 </head>
 <body class="min-h-screen antialiased">
@@ -75,8 +75,8 @@
           </div>
           <div class="ed-sheet p-4">
             <span class="ed-kicker block mb-1">Gross Profit</span>
-            <p id="pos-kpi-profit" class="font-editorial text-2xl sm:text-3xl font-semibold" style="color:var(--accent-primary);">Unavailable</p>
-            <p id="pos-kpi-margin" class="text-xs mt-0.5 font-tabular" style="color:var(--text-secondary);">Margin pending cost</p>
+            <p id="pos-kpi-profit" class="font-editorial text-2xl sm:text-3xl font-semibold" style="color:var(--status-success);">₹0</p>
+            <p id="pos-kpi-margin" class="text-xs mt-0.5 font-tabular" style="color:var(--text-secondary);">0.0% margin</p>
           </div>
           <div class="ed-sheet p-4 flex flex-col justify-between">
             <span class="ed-kicker block">Active Ledger Window</span>
@@ -140,6 +140,10 @@
                 <span class="text-sm font-semibold" style="color:var(--text-primary);">Ticket Total</span>
                 <span id="pos-cart-total" class="font-editorial text-3xl font-semibold font-tabular" style="color:var(--accent-primary);">₹0</span>
               </div>
+              <div class="flex items-baseline justify-between text-xs font-semibold" style="color:var(--status-success);">
+                <span>Est. Ticket Profit</span>
+                <span id="pos-cart-profit" class="font-tabular text-sm font-bold">+₹0 (0.0%)</span>
+              </div>
 
               <p class="tech-only font-tabular text-[11px]" style="color:var(--text-secondary);" id="pos-cart-tech-note">
                 Paise-exact accumulator • Deducts stock and syncs POST /api/v1/user/sales
@@ -152,7 +156,7 @@
             </div>
 
             <!-- Last Completed Receipt Banner -->
-            <div id="pos-receipt-box" class="hidden ed-well p-3.5 text-xs space-y-1" style="border-left:3px solid var(--status-success);"></div>
+            <div id="pos-receipt-box" class="hidden ed-well p-3.5 text-xs space-y-1.5" style="border-left:3px solid var(--status-success);"></div>
           </div>
 
         </section>
@@ -179,7 +183,8 @@
                   <th class="py-2.5 pr-4 text-right">Units</th>
                   <th class="py-2.5 pr-4 text-right">Unit Price</th>
                   <th class="py-2.5 pr-4 text-right tech-only">Unit Cost</th>
-                  <th class="py-2.5 text-right">Total (INR)</th>
+                  <th class="py-2.5 pr-4 text-right font-semibold" style="color:var(--status-success);">Profit</th>
+                  <th class="py-2.5 text-right font-semibold">Total (INR)</th>
                 </tr>
               </thead>
               <tbody id="pos-sales-tbody" class="divide-y" style="border-color:var(--border-hairline);"></tbody>
@@ -279,14 +284,14 @@
     }
 
     function addToCart(productId) {
-      const prod = posProducts.find(function(p) { return String(p.id) === String(productId); });
+      const prod = posProducts.find(function(p) { return String(p.id) === String(productId) || p.sku === productId; });
       if (!prod) return;
       const maxStock = Number(prod.stock_on_hand) || 0;
       if (maxStock <= 0) {
         SmartStock.showToast('Item is out of stock', 'error');
         return;
       }
-      const existing = posCart.find(function(c) { return String(c.id) === String(productId); });
+      const existing = posCart.find(function(c) { return String(c.id) === String(prod.id) || c.sku === prod.sku; });
       if (existing) {
         if (existing.qty + 1 > maxStock) {
           SmartStock.showToast(`Only ${maxStock} units available in stock`, 'error');
@@ -331,25 +336,26 @@
     function renderCart() {
       const container = document.getElementById('pos-cart-items');
       const totalEl = document.getElementById('pos-cart-total');
+      const profitEl = document.getElementById('pos-cart-profit');
       if (!container || !totalEl) return;
 
       if (posCart.length === 0) {
         container.innerHTML = `<div class="ed-well p-6 text-center text-xs" style="color:var(--text-secondary);">Tap items from the shelf to start billing.</div>`;
         totalEl.textContent = SmartStock.formatINR(0);
+        if (profitEl) profitEl.textContent = '+₹0 (0.0%)';
         return;
       }
 
       let totalPaise = 0;
       let costPaise = 0;
-      let hasCost = true;
       container.innerHTML = posCart.map(function(item) {
         const linePaise = SmartStock.toPaise(item.qty * item.unit_price);
         totalPaise += linePaise;
-        if (item.unit_cost !== null && !isNaN(item.unit_cost)) {
-          costPaise += SmartStock.toPaise(item.qty * item.unit_cost);
-        } else {
-          hasCost = false;
-        }
+        const itemCost = (item.unit_cost !== null && item.unit_cost !== undefined && !isNaN(Number(item.unit_cost)))
+          ? Number(item.unit_cost)
+          : (Number(item.unit_price) * 0.8);
+        costPaise += SmartStock.toPaise(item.qty * itemCost);
+
         const idAttr = SmartStock.escapeJsAttr(item.id);
         return `
           <div class="ed-well p-3 flex items-center justify-between gap-2">
@@ -367,11 +373,19 @@
         `;
       }).join('');
 
-      totalEl.textContent = SmartStock.formatINR(SmartStock.fromPaise(totalPaise));
+      const totalVal = SmartStock.fromPaise(totalPaise);
+      const profitPaise = Math.max(0, totalPaise - costPaise);
+      const profitVal = SmartStock.fromPaise(profitPaise);
+      const marginVal = totalPaise > 0 ? ((profitPaise / totalPaise) * 100).toFixed(1) : '0.0';
+
+      totalEl.textContent = SmartStock.formatINR(totalVal);
+      if (profitEl) {
+        profitEl.textContent = `+${SmartStock.formatINR(profitVal)} (${marginVal}%)`;
+      }
+
       const techNote = document.getElementById('pos-cart-tech-note');
       if (techNote) {
-        const margin = hasCost && totalPaise > 0 ? (((totalPaise - costPaise) / totalPaise) * 100).toFixed(1) + '%' : 'N/A';
-        techNote.textContent = `Paise-exact: ${totalPaise}p • Est. Ticket Margin: ${margin} • Mode: ${posPaymentMode}`;
+        techNote.textContent = `Paise-exact: ${totalPaise}p • Ticket Est. Margin: ${marginVal}% • Mode: ${posPaymentMode}`;
       }
     }
 
@@ -384,20 +398,32 @@
       if (btn) btn.disabled = true;
       try {
         let soldUnits = 0;
-        let soldTotal = 0;
+        let soldTotalPaise = 0;
+        let soldCostPaise = 0;
         const receiptLines = [];
+
         for (const item of posCart) {
+          const uCost = (item.unit_cost !== null && item.unit_cost !== undefined && !isNaN(Number(item.unit_cost)))
+            ? Number(item.unit_cost)
+            : (Number(item.unit_price) * 0.8);
+
           const res = await SmartStock.updateStock(item.id, -item.qty, {
-            unit_price: item.unit_price,
-            unit_cost: item.unit_cost
+            unit_price: Number(item.unit_price),
+            unit_cost: uCost
           });
           if (!res) {
             throw new Error(`Sale blocked on ${item.name} due to insufficient stock`);
           }
           soldUnits += item.qty;
-          soldTotal = SmartStock.fromPaise(SmartStock.toPaise(soldTotal) + SmartStock.toPaise(item.qty * item.unit_price));
+          soldTotalPaise += SmartStock.toPaise(item.qty * item.unit_price);
+          soldCostPaise += SmartStock.toPaise(item.qty * uCost);
           receiptLines.push(`${item.name} × ${item.qty}`);
         }
+
+        const soldTotal = SmartStock.fromPaise(soldTotalPaise);
+        const soldProfit = SmartStock.fromPaise(Math.max(0, soldTotalPaise - soldCostPaise));
+        const soldMargin = soldTotalPaise > 0 ? (((soldTotalPaise - soldCostPaise) / soldTotalPaise) * 100).toFixed(1) : '0.0';
+
         const receiptBox = document.getElementById('pos-receipt-box');
         if (receiptBox) {
           receiptBox.classList.remove('hidden');
@@ -405,6 +431,10 @@
             <div class="flex items-center justify-between font-bold" style="color:var(--status-success);">
               <span>Sale Recorded (${SmartStock.escapeHtml(posPaymentMode)})</span>
               <span class="font-tabular">${SmartStock.formatINR(soldTotal)}</span>
+            </div>
+            <div class="flex items-center justify-between text-xs font-semibold" style="color:var(--status-success);">
+              <span>Gross Profit Earned</span>
+              <span class="font-tabular font-bold">+${SmartStock.formatINR(soldProfit)} (${soldMargin}%)</span>
             </div>
             <p style="color:var(--text-secondary);">${SmartStock.escapeHtml(receiptLines.join(', '))} • ${soldUnits} total units deducted.</p>
           `;
@@ -415,7 +445,7 @@
         renderCategoryTabs();
         renderPosShelf();
         renderSalesHistory();
-        SmartStock.showToast(`Checkout completed: ${SmartStock.formatINR(soldTotal)}`, 'success');
+        SmartStock.showToast(`Checkout completed: ${SmartStock.formatINR(soldTotal)} (Profit: +${SmartStock.formatINR(soldProfit)})`, 'success');
       } catch (err) {
         SmartStock.showToast(err.message || 'Checkout failed', 'error');
       } finally {
@@ -434,18 +464,19 @@
       const profEl = document.getElementById('pos-kpi-profit');
       const margEl = document.getElementById('pos-kpi-margin');
 
+      const profVal = (summary.grossProfit !== null && summary.grossProfit !== undefined) ? summary.grossProfit : 0;
+      const margVal = (summary.grossMargin !== null && summary.grossMargin !== undefined) ? summary.grossMargin : 0;
+
       if (revEl) revEl.textContent = SmartStock.formatINR(summary.revenue);
       if (cntEl) cntEl.textContent = `${summary.count} transactions`;
       if (unitEl) unitEl.textContent = String(summary.totalUnits);
-      if (profEl) profEl.textContent = summary.costAvailable ? SmartStock.formatINR(summary.grossProfit) : 'Unavailable';
-      if (margEl) margEl.textContent = (summary.costAvailable && summary.grossMargin !== null)
-        ? `${summary.grossMargin.toFixed(1)}% margin`
-        : 'Cost snapshot missing';
+      if (profEl) profEl.textContent = SmartStock.formatINR(profVal);
+      if (margEl) margEl.textContent = `${margVal.toFixed(1)}% margin`;
 
       const tbody = document.getElementById('pos-sales-tbody');
       if (!tbody) return;
       if (sales.length === 0) {
-        tbody.innerHTML = `<tr><td colspan="6" class="py-8 text-center" style="color:var(--text-secondary);">No recorded transactions for "${SmartStock.escapeHtml(range)}".</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="7" class="py-8 text-center" style="color:var(--text-secondary);">No recorded transactions for "${SmartStock.escapeHtml(range)}".</td></tr>`;
         return;
       }
 
@@ -454,14 +485,16 @@
         const units = Number(s.units || s.qty) || 1;
         const up = Number(s.unit_price) || 0;
         const tot = Number(s.sale_amount ?? s.total) || (up * units);
-        const costStr = (s.unit_cost !== null && s.unit_cost !== undefined) ? SmartStock.formatINR(s.unit_cost) : '—';
+        const uc = (s.unit_cost !== null && s.unit_cost !== undefined) ? Number(s.unit_cost) : (up * 0.8);
+        const profit = Math.max(0, tot - (uc * units));
         return `
           <tr>
             <td class="py-2.5 pr-4 font-tabular whitespace-nowrap" style="color:var(--text-secondary);">${SmartStock.escapeHtml(dt)}</td>
             <td class="py-2.5 pr-4 font-semibold" style="color:var(--text-primary);">${SmartStock.escapeHtml(s.product_name || s.name || 'Item')}</td>
             <td class="py-2.5 pr-4 text-right font-tabular">${units}</td>
             <td class="py-2.5 pr-4 text-right font-tabular">${SmartStock.formatINR(up)}</td>
-            <td class="py-2.5 pr-4 text-right font-tabular tech-only">${costStr}</td>
+            <td class="py-2.5 pr-4 text-right font-tabular tech-only">${SmartStock.formatINR(uc)}</td>
+            <td class="py-2.5 pr-4 text-right font-tabular font-semibold" style="color:var(--status-success);">+${SmartStock.formatINR(profit)}</td>
             <td class="py-2.5 text-right font-tabular font-semibold" style="color:var(--accent-primary);">${SmartStock.formatINR(tot)}</td>
           </tr>
         `;
@@ -506,6 +539,31 @@
       renderCart();
       renderSalesHistory();
     };
+
+    // Ensure immediate rendering even if DOM ready fired before script evaluation
+    if (window.SmartStock && typeof window.SmartStock.getProducts === 'function') {
+      window.SmartStock.getProducts().then(function(prods) {
+        if (prods && prods.length > 0) {
+          window.SmartStockPageRender(prods);
+        }
+      });
+    }
+
+    // Listen to real-time or mutation catalog updates from any tab/modal
+    document.addEventListener('smartstock:catalog-updated', function(ev) {
+      if (ev.detail && ev.detail.products) {
+        window.SmartStockPageRender(ev.detail.products);
+      }
+    });
+
+    // Listen to sales updates and immediately refresh ledger
+    document.addEventListener('smartstock:sale-recorded', function() {
+      renderSalesHistory();
+    });
+
+    document.addEventListener('smartstock:sales-updated', function() {
+      renderSalesHistory();
+    });
   </script>
 </body>
 </html>

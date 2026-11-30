@@ -54,9 +54,9 @@
     })();
   </script>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-  <script src="../smartstock-bridge.js?v=2.2"></script>
+  <script src="../smartstock-bridge.js?v=2.8"></script>
   <script src="../editorial-shell.js"></script>
-  <script src="../migration-center.js"></script>
+  <script src="../migration-center.js?v=2.8"></script>
 </head>
 <body class="min-h-screen antialiased">
 
@@ -70,10 +70,16 @@
             <span class="ed-kicker">Store Account &amp; System Preferences</span>
             <h2 class="font-editorial text-2xl sm:text-3xl font-semibold mt-0.5" style="color:var(--text-primary);">Settings &amp; Merchant Profile</h2>
           </div>
-          <button type="button" onclick="SmartStock.openStoreSwitcherModal()" class="ed-btn-secondary text-xs">
-            <span class="material-symbols-outlined text-[17px]">swap_horiz</span>
-            <span>Switch Store Register</span>
-          </button>
+          <div class="flex items-center gap-2">
+            <a href="13_diagnostics.html" class="ed-btn-secondary text-xs">
+              <span class="material-symbols-outlined text-[17px]">network_check</span>
+              <span>Cloud Diagnostics</span>
+            </a>
+            <button type="button" onclick="SmartStock.openStoreSwitcherModal()" class="ed-btn-secondary text-xs">
+              <span class="material-symbols-outlined text-[17px]">swap_horiz</span>
+              <span>Switch Store Register</span>
+            </button>
+          </div>
         </section>
 
         <!-- Two-Column Settings Grid -->
