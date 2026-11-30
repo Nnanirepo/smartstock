@@ -9,7 +9,7 @@ import os
 import sqlite3
 import uuid
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, Literal
 
@@ -618,6 +618,12 @@ class AIAssistantRequest(BaseModel):
     context_type: str = "store_summary"
 
 
+class UserForecastRequest(BaseModel):
+    product_id: str = Field(..., min_length=1, max_length=128)
+    horizon_days: int = Field(14, ge=1, le=28)
+    model: Literal["holt_winters", "random_forest", "best"] = "best"
+
+
 @app.post("/api/v1/auth/register", dependencies=[Depends(auth_rate_limiter)])
 def register_user(req: UserRegisterRequest, db: sqlite3.Connection = Depends(get_write_db)):
     """Register a new merchant account with PBKDF2 password security and isolated data namespace."""
@@ -941,6 +947,11 @@ def bulk_import_products(
                 errors.append(f"Row {idx + 1}: Name cannot be empty")
                 continue
             prod_id = p.id or str(uuid.uuid4())
+            if p.id:
+                cursor.execute("SELECT user_email FROM app_products WHERE id = ?", (prod_id,))
+                owner_row = cursor.fetchone()
+                if owner_row and owner_row["user_email"] != clean_email:
+                    prod_id = str(uuid.uuid4())
             sku = p.sku or f"SKU-{str(uuid.uuid4())[:6].upper()}"
             stock = max(0, p.stock_on_hand)
             rop = p.reorder_point if p.reorder_point is not None else 5
@@ -1773,6 +1784,248 @@ def get_user_segments(
         "silhouette_score": sil_score,
         "cluster_legend": cluster_legend,
         "skus": sku_records,
+    }
+
+
+@app.post("/api/v1/user/forecast")
+def get_user_product_forecast(
+    req: UserForecastRequest,
+    current_user: dict[str, Any] = Depends(get_current_user),
+    db: sqlite3.Connection = Depends(get_db),
+):
+    """Generate genuine demand forecast strictly from the authenticated store's sales history."""
+    from app.services.forecasting import (
+        fit_predict_holt_winters,
+        forecast_seasonal_naive,
+    )
+
+    clean_email = current_user["email"]
+    cursor = db.cursor()
+
+    # 1. Verify product belongs strictly to authenticated store
+    cursor.execute(
+        "SELECT * FROM app_products WHERE id = ? AND user_email = ?",
+        (req.product_id, clean_email),
+    )
+    prod_row = cursor.fetchone()
+    if not prod_row:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Product not found in authenticated store catalog.",
+        )
+    prod = dict(prod_row)
+
+    # 2. Fetch genuine sales strictly for this user and product
+    cursor.execute(
+        """SELECT units, sale_amount, timestamp
+           FROM app_sales
+           WHERE user_email = ?
+             AND (
+               product_id = ?
+               OR ((product_id IS NULL OR product_id = '') AND LOWER(product_name) = LOWER(?))
+             )
+           ORDER BY timestamp ASC""",
+        (clean_email, str(prod["id"]), str(prod["name"] or "")),
+    )
+    sale_rows = [dict(r) for r in cursor.fetchall()]
+
+    # Aggregate genuine daily unit sales
+    daily_units: dict[str, float] = {}
+    for s in sale_rows:
+        ts = str(s.get("timestamp") or "").strip()
+        if len(ts) < 10:
+            continue
+        day_key = ts[:10]
+        try:
+            datetime.strptime(day_key, "%Y-%m-%d")
+        except ValueError:
+            continue
+        units_val = max(0.0, float(s.get("units") or 0))
+        daily_units[day_key] = daily_units.get(day_key, 0.0) + units_val
+
+    total_units_sold = int(round(sum(daily_units.values())))
+    if not daily_units or total_units_sold <= 0:
+        return {
+            "status": "insufficient_history",
+            "has_sufficient_data": False,
+            "is_preliminary": False,
+            "product_id": str(prod["id"]),
+            "product_name": prod["name"],
+            "observed_days": 0,
+            "active_sale_days": 0,
+            "total_units_sold": 0,
+            "history": [],
+            "forecasts": [],
+            "model_used": "none",
+            "message": "Not enough sales history yet. Start recording sales to build your demand forecast.",
+            "detail": "No genuine sales transactions have been recorded for this product yet.",
+        }
+
+    first_date = datetime.strptime(min(daily_units.keys()), "%Y-%m-%d").date()
+    last_sale_date = datetime.strptime(max(daily_units.keys()), "%Y-%m-%d").date()
+    today_date = datetime.now(timezone.utc).date()
+    end_date = max(last_sale_date, today_date)
+
+    span_days = (end_date - first_date).days + 1
+    if span_days > 730:
+        first_date = end_date - timedelta(days=729)
+        span_days = 730
+
+    series_dates: list[str] = []
+    series_values: list[float] = []
+    for offset in range(span_days):
+        d_str = (first_date + timedelta(days=offset)).isoformat()
+        series_dates.append(d_str)
+        series_values.append(float(daily_units.get(d_str, 0.0)))
+
+    observed_days = len(series_values)
+    active_sale_days = sum(1 for v in series_values if v > 0)
+    history_payload = [
+        {"date": d, "sales": round(v, 2)}
+        for d, v in zip(series_dates[-30:], series_values[-30:])
+    ]
+
+    # Gate: require at least 7 days span and 3 active sale days before producing any forecast
+    if observed_days < 7 or active_sale_days < 3:
+        return {
+            "status": "insufficient_history",
+            "has_sufficient_data": False,
+            "is_preliminary": False,
+            "product_id": str(prod["id"]),
+            "product_name": prod["name"],
+            "observed_days": observed_days,
+            "active_sale_days": active_sale_days,
+            "total_units_sold": total_units_sold,
+            "history": history_payload,
+            "forecasts": [],
+            "model_used": "none",
+            "message": "Not enough sales history yet. Start recording sales to build your demand forecast.",
+            "detail": (
+                f"Recorded {total_units_sold} units across {active_sale_days} active sale day(s) "
+                f"over {observed_days} day(s). At least 7 days of sales history with 3+ active days "
+                "are required for an initial preliminary forecast."
+            ),
+        }
+
+    arr = np.asarray(series_values, dtype=np.float64)
+    recent_window = arr[-min(14, len(arr)):]
+    if float(np.sum(recent_window)) <= 0:
+        return {
+            "status": "insufficient_history",
+            "has_sufficient_data": False,
+            "is_preliminary": False,
+            "product_id": str(prod["id"]),
+            "product_name": prod["name"],
+            "observed_days": observed_days,
+            "active_sale_days": active_sale_days,
+            "total_units_sold": total_units_sold,
+            "history": history_payload,
+            "forecasts": [],
+            "model_used": "none",
+            "message": "Not enough recent sales history to forecast reliably.",
+            "detail": (
+                f"No units sold in the last {len(recent_window)} days. Record new sales to resume forecasting."
+            ),
+        }
+
+    is_preliminary = observed_days < 14
+    if is_preliminary:
+        # 7-13 days: preliminary seasonal naive / moving-average blend
+        raw_preds = forecast_seasonal_naive(arr, req.horizon_days).astype(np.float64)
+        mean_7 = float(np.mean(arr[-7:]))
+        preds = np.clip(0.5 * raw_preds + 0.5 * mean_7, 0.0, None)
+        model_used = "preliminary_seasonal_naive"
+        status_label = "preliminary"
+        msg = (
+            f"Preliminary forecast based on {observed_days} days of sales history "
+            f"({active_sale_days} active days). Accuracy improves as 14+ days of history accumulate."
+        )
+    else:
+        # 14+ days: use Holt-Winters or Random Forest from app/services/forecasting.py
+        if req.model == "random_forest" and observed_days >= 28:
+            try:
+                from sklearn.ensemble import RandomForestRegressor
+                from app.config import RF_PARAMS
+                from app.services.features import FEATURE_COLUMNS, create_features_for_series
+
+                hist_df = pd.DataFrame(
+                    {
+                        "date": pd.to_datetime(series_dates),
+                        "sales_clean": arr,
+                    }
+                )
+                feat_df = create_features_for_series(hist_df)
+                train_df = feat_df.dropna(subset=FEATURE_COLUMNS)
+                if len(train_df) >= 7:
+                    rf = RandomForestRegressor(**RF_PARAMS)
+                    rf.fit(train_df[FEATURE_COLUMNS], train_df["sales_clean"])
+                    working_vals = list(arr)
+                    working_dates = [datetime.strptime(d, "%Y-%m-%d").date() for d in series_dates]
+                    rf_preds: list[float] = []
+                    for step in range(1, req.horizon_days + 1):
+                        next_dt = end_date + timedelta(days=step)
+                        tmp_df = pd.DataFrame(
+                            {
+                                "date": pd.to_datetime(working_dates + [next_dt]),
+                                "sales_clean": working_vals + [0.0],
+                            }
+                        )
+                        tmp_feats = create_features_for_series(tmp_df)
+                        x_row = tmp_feats.iloc[[-1]][FEATURE_COLUMNS].fillna(0.0)
+                        yhat = max(0.0, float(rf.predict(x_row)[0]))
+                        rf_preds.append(yhat)
+                        working_vals.append(yhat)
+                        working_dates.append(next_dt)
+                    preds = np.asarray(rf_preds, dtype=np.float64)
+                    model_used = "random_forest"
+                else:
+                    preds = fit_predict_holt_winters(arr, req.horizon_days, store=0, item=0).astype(np.float64)
+                    model_used = "holt_winters"
+            except Exception as exc:
+                logger.warning("User RF forecast fallback to Holt-Winters for %s: %s", prod["id"], exc)
+                preds = fit_predict_holt_winters(arr, req.horizon_days, store=0, item=0).astype(np.float64)
+                model_used = "holt_winters"
+        else:
+            preds = fit_predict_holt_winters(arr, req.horizon_days, store=0, item=0).astype(np.float64)
+            model_used = "holt_winters"
+
+        status_label = "ready"
+        msg = (
+            f"Forecast generated from {observed_days} days of genuine store sales "
+            f"({total_units_sold} total units across {active_sale_days} active days)."
+        )
+
+    sigma = float(np.std(arr, ddof=1)) if len(arr) > 1 else 0.0
+    z_p90 = 1.2816
+    forecasts_payload = []
+    for step in range(1, req.horizon_days + 1):
+        f_date = (end_date + timedelta(days=step)).isoformat()
+        yhat = round(float(preds[step - 1]), 2)
+        margin = max(0.5, z_p90 * sigma * np.sqrt(1.0 + step * 0.05)) if sigma > 0 else max(0.2, yhat * 0.25)
+        forecasts_payload.append(
+            {
+                "date": f_date,
+                "predicted_sales": yhat,
+                "yhat": yhat,
+                "lower_bound": round(max(0.0, yhat - margin), 2),
+                "upper_bound": round(yhat + margin, 2),
+            }
+        )
+
+    return {
+        "status": status_label,
+        "has_sufficient_data": True,
+        "is_preliminary": is_preliminary,
+        "product_id": str(prod["id"]),
+        "product_name": prod["name"],
+        "observed_days": observed_days,
+        "active_sale_days": active_sale_days,
+        "total_units_sold": total_units_sold,
+        "history": history_payload,
+        "forecasts": forecasts_payload,
+        "model_used": model_used,
+        "message": msg,
+        "detail": msg,
     }
 
 

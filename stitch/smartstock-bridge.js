@@ -577,6 +577,7 @@
                 localStorage.setItem('smartstock_user', JSON.stringify(userObj));
                 this.saveStoreToRegistry(cleanEmail, userObj);
                 this.config.activeStoreName = userObj.store;
+                await this.syncSalesFromBackend().catch(() => {});
                 return { data: { user: userObj }, error: null };
             }
 
@@ -869,6 +870,14 @@
         },
 
         getRevenue() {
+            const sales = this.getSales();
+            if (Array.isArray(sales) && sales.length > 0) {
+                const totalPaise = sales.reduce((acc, s) => {
+                    const amt = Number(s.total !== undefined ? s.total : (s.sale_amount || 0)) || 0;
+                    return acc + this.toPaise(amt);
+                }, 0);
+                return this.fromPaise(totalPaise);
+            }
             const key = this.getUserKey('smartstock_revenue');
             const stored = localStorage.getItem(key);
             if (stored !== null && !isNaN(parseFloat(stored))) {
@@ -892,15 +901,13 @@
                     return null;
                 }
 
-                const newStock = Math.max(0, currentStock + delta);
+                let newStock = Math.max(0, currentStock + delta);
                 const rop = Number(prod.reorder_point);
                 const finalRop = (prod.reorder_point === undefined || prod.reorder_point === null || isNaN(rop)) ? 10 : rop;
-                const status = newStock <= 0 ? 'out_of_stock' : (newStock <= finalRop ? 'low_stock' : 'active');
 
-                prod.stock_on_hand = newStock;
-                prod.reorder_point = finalRop;
-                prod.status = status;
-                this.saveProducts(products);
+                const token = this.getAuthToken();
+                const ts = options.timestamp || new Date().toISOString();
+                const bDate = options.date || this.getBusinessDate(ts);
 
                 if (delta < 0) {
                     const qtySold = requestedUnits;
@@ -916,20 +923,64 @@
                             ? Number(prod.unit_cost)
                             : null);
 
-                    const salePaise = this.toPaise(qtySold * unitPrice);
-                    const saleAmt = this.fromPaise(salePaise);
+                    let salePaise = this.toPaise(qtySold * unitPrice);
+                    let saleAmt = this.fromPaise(salePaise);
+                    const idempotencyKey = options.idempotency_key || (`sale-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
+                    let serverSaleId = options.id || ('sale-' + Date.now() + '-' + Math.floor(Math.random() * 1000));
 
-                    const currentRev = this.getRevenue();
-                    const newRev = this.fromPaise(this.toPaise(currentRev) + salePaise);
-                    const revKey = this.getUserKey('smartstock_revenue');
-                    localStorage.setItem(revKey, newRev.toString());
+                    // Commit atomically to backend FIRST when authenticated
+                    if (token) {
+                        try {
+                            const resp = await fetch(`${API_BASE_URL}/api/v1/user/sales`, {
+                                method: 'POST',
+                                headers: this.getAuthHeaders({ 'Content-Type': 'application/json' }),
+                                body: JSON.stringify({
+                                    product_id: String(prod.id),
+                                    product_name: prod.name,
+                                    sale_amount: saleAmt,
+                                    units: qtySold,
+                                    unit_price: unitPrice,
+                                    unit_cost: unitCost,
+                                    timestamp: ts,
+                                    idempotency_key: idempotencyKey
+                                })
+                            });
+                            if (!resp.ok) {
+                                const err = await resp.json().catch(() => ({}));
+                                this.showToast(err.detail || 'Could not record sale on server. Stock unchanged.', 'error');
+                                return null;
+                            }
+                            const serverData = await resp.json();
+                            if (serverData.replayed) {
+                                await this.syncSalesFromBackend();
+                                await this.getProducts();
+                                await this.bindLivePageData();
+                                return prod;
+                            }
+                            if (serverData.sale_id) serverSaleId = serverData.sale_id;
+                            if (typeof serverData.sale_amount === 'number') {
+                                saleAmt = serverData.sale_amount;
+                                salePaise = this.toPaise(saleAmt);
+                            }
+                            if (typeof serverData.remaining_stock === 'number') {
+                                newStock = serverData.remaining_stock;
+                            }
+                        } catch (e) {
+                            console.warn('Backend sale sync unreachable:', e);
+                            this.showToast('Server unreachable — sale could not be saved.', 'error');
+                            return null;
+                        }
+                    }
 
-                    const ts = options.timestamp || new Date().toISOString();
-                    const bDate = options.date || this.getBusinessDate(ts);
+                    const status = newStock <= 0 ? 'out_of_stock' : (newStock <= finalRop ? 'low_stock' : 'active');
+                    prod.stock_on_hand = newStock;
+                    prod.reorder_point = finalRop;
+                    prod.status = status;
+                    this.saveProducts(products);
 
                     const sales = this.getSales();
                     const saleRecord = {
-                        id: options.id || ('sale-' + Date.now() + '-' + Math.floor(Math.random() * 1000)),
+                        id: serverSaleId,
                         productId: prod.id,
                         product_id: prod.id,
                         name: prod.name,
@@ -942,35 +993,41 @@
                         sale_amount: saleAmt,
                         date: bDate,
                         timestamp: ts,
-                        idempotency_key: options.idempotency_key || null
+                        idempotency_key: idempotencyKey
                     };
 
                     sales.unshift(saleRecord);
-                    this.saveSales(sales); // Retain full history without 50-limit
+                    this.saveSales(sales);
 
-                    // Sync sale to backend
-                    try {
-                        const token = this.getAuthToken();
-                        if (token) {
-                            fetch(`${API_BASE_URL}/api/v1/user/sales`, {
-                                method: 'POST',
-                                headers: this.getAuthHeaders({ 'Content-Type': 'application/json' }),
-                                body: JSON.stringify({
-                                    product_id: String(prod.id),
-                                    product_name: prod.name,
-                                    sale_amount: saleAmt,
-                                    units: qtySold,
-                                    unit_price: unitPrice,
-                                    unit_cost: unitCost,
-                                    timestamp: ts,
-                                    idempotency_key: saleRecord.idempotency_key
-                                })
-                            }).catch(e => console.warn('Backend sale sync error:', e));
-                        }
-                    } catch (e) {}
+                    const newRev = this.getRevenue();
+                    const revKey = this.getUserKey('smartstock_revenue');
+                    localStorage.setItem(revKey, newRev.toString());
 
                     this.showToast(`Sold ${qtySold}x ${prod.name} (+${this.formatINR(saleAmt)}). Revenue: ${this.formatINR(newRev)}`, 'success');
                 } else {
+                    if (token && delta !== 0) {
+                        try {
+                            const resp = await fetch(`${API_BASE_URL}/api/v1/user/products/${encodeURIComponent(prod.id)}`, {
+                                method: 'PUT',
+                                headers: this.getAuthHeaders({ 'Content-Type': 'application/json' }),
+                                body: JSON.stringify({ stock_on_hand: newStock })
+                            });
+                            if (!resp.ok) {
+                                const err = await resp.json().catch(() => ({}));
+                                this.showToast(err.detail || 'Could not update stock on server', 'error');
+                                return null;
+                            }
+                        } catch (e) {
+                            console.warn('Backend stock update error:', e);
+                            this.showToast('Server unreachable — stock update aborted.', 'error');
+                            return null;
+                        }
+                    }
+                    const status = newStock <= 0 ? 'out_of_stock' : (newStock <= finalRop ? 'low_stock' : 'active');
+                    prod.stock_on_hand = newStock;
+                    prod.reorder_point = finalRop;
+                    prod.status = status;
+                    this.saveProducts(products);
                     this.showToast(`Stock inward (+${delta}) for ${prod.name}. On hand: ${newStock}`, 'success');
                 }
 
@@ -1023,6 +1080,52 @@
         saveSales(sales) {
             const key = this.getUserKey('smartstock_sales');
             localStorage.setItem(key, JSON.stringify(sales));
+        },
+
+        async syncSalesFromBackend() {
+            const token = this.getAuthToken();
+            if (!token) return this.getSales();
+            try {
+                const resp = await fetch(`${API_BASE_URL}/api/v1/user/sales`, {
+                    headers: this.getAuthHeaders()
+                });
+                if (!resp.ok) return this.getSales();
+                const rows = await resp.json();
+                if (!Array.isArray(rows)) return this.getSales();
+
+                const normalized = rows.map(r => {
+                    const units = Number(r.units) || 1;
+                    const saleAmt = Number(r.sale_amount) || 0;
+                    const unitPrice = units > 0
+                        ? this.fromPaise(Math.round(this.toPaise(saleAmt) / units))
+                        : 0;
+                    return {
+                        id: r.id,
+                        productId: r.product_id,
+                        product_id: r.product_id,
+                        name: r.product_name || 'Retail Sale',
+                        product_name: r.product_name || 'Retail Sale',
+                        qty: units,
+                        units: units,
+                        unit_price: unitPrice,
+                        unit_cost: (r.unit_cost !== null && r.unit_cost !== undefined) ? Number(r.unit_cost) : null,
+                        total: saleAmt,
+                        sale_amount: saleAmt,
+                        date: this.getBusinessDate(r.timestamp),
+                        timestamp: r.timestamp,
+                        idempotency_key: r.idempotency_key || null
+                    };
+                });
+
+                this.saveSales(normalized);
+                const totalPaise = normalized.reduce((acc, s) => acc + this.toPaise(s.sale_amount || 0), 0);
+                const revKey = this.getUserKey('smartstock_revenue');
+                localStorage.setItem(revKey, this.fromPaise(totalPaise).toString());
+                return normalized;
+            } catch (e) {
+                console.warn('Backend sales sync error:', e);
+                return this.getSales();
+            }
         },
 
         async loadSampleKiranaData() {
@@ -3486,11 +3589,21 @@
             }
 
             const allSales = salesList || this.getSales();
+            if (!allSales || allSales.length === 0) {
+                container.innerHTML = `
+                    <div class="w-full relative py-8 text-center text-xs text-on-surface-variant">
+                        <span class="material-symbols-outlined text-[28px] text-outline mb-1 block">monitoring</span>
+                        <h4 class="font-bold text-sm text-on-surface mb-0.5">Not enough sales history yet</h4>
+                        <p class="max-w-xs mx-auto">Start recording POS sales to build your store demand velocity chart.</p>
+                    </div>
+                `;
+                return;
+            }
             const { days, actuals } = this.calculateDayOfWeekDemand(allSales);
             const { average: completedAvg } = this.calculateCompletedDayAverage(allSales, 7);
 
             const todayDayIdx = (new Date().getDay() + 6) % 7;
-            const baseDailyUnits = completedAvg > 0 ? completedAvg : Math.max(1, Math.round(products.reduce((acc, p) => acc + (p.stock_on_hand || 0), 0) * 0.05));
+            const baseDailyUnits = completedAvg > 0 ? completedAvg : Math.max(1, Math.round(allSales.reduce((acc, s) => acc + (Number(s.qty || s.units) || 0), 0) / 7));
 
             const dayMultipliers = [0.85, 0.9, 1.05, 1.15, 1.35, 1.45, 1.1];
             const dayData = days.map((day, idx) => {
@@ -4775,6 +4888,11 @@
             // Sync backend data on page load for authenticated sessions
             if (parsedUser && parsedUser.email) {
                 try {
+                    await this.syncSalesFromBackend();
+                } catch (salesErr) {
+                    // Non-fatal sales sync fallback
+                }
+                try {
                     await this.syncPurchaseOrdersFromBackend();
                 } catch (poErr) {
                     // Non-fatal PO sync fallback
@@ -5937,6 +6055,26 @@
                 });
                 if (res.ok) return await res.json();
             } catch (e) {}
+            return null;
+        },
+
+        async fetchUserProductForecast(productId, horizonDays = 14, model = 'best') {
+            const token = this.getAuthToken();
+            if (!token || !productId) return null;
+            try {
+                const res = await fetch(`${API_BASE_URL}/api/v1/user/forecast`, {
+                    method: 'POST',
+                    headers: this.getAuthHeaders({ 'Content-Type': 'application/json' }),
+                    body: JSON.stringify({
+                        product_id: String(productId),
+                        horizon_days: horizonDays,
+                        model: model
+                    })
+                });
+                if (res.ok) return await res.json();
+            } catch (e) {
+                console.warn('User product forecast fetch failed:', e);
+            }
             return null;
         },
 

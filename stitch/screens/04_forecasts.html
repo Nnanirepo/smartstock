@@ -482,8 +482,18 @@
       let rawHistory = [];
       let rawForecast = [];
       let usedBackend = false;
+      let catalogMeta = null;
 
-      if (mode === 'benchmark' && window.SmartStock && typeof window.SmartStock.fetchBackendForecast === 'function') {
+      if (mode === 'catalog') {
+        if (activeProd && window.SmartStock && typeof window.SmartStock.fetchUserProductForecast === 'function') {
+          catalogMeta = await window.SmartStock.fetchUserProductForecast(activeProd.id, fcHorizon, model);
+          if (catalogMeta) {
+            usedBackend = true;
+            rawHistory = Array.isArray(catalogMeta.history) ? catalogMeta.history : [];
+            rawForecast = Array.isArray(catalogMeta.forecasts) ? catalogMeta.forecasts : [];
+          }
+        }
+      } else if (mode === 'benchmark' && window.SmartStock && typeof window.SmartStock.fetchBackendForecast === 'function') {
         const res = await window.SmartStock.fetchBackendForecast(storeVal, itemVal, fcHorizon, 'daily', model);
         const fcList = res && (Array.isArray(res.forecasts) ? res.forecasts : (Array.isArray(res.forecast) ? res.forecast : null));
         if (fcList && fcList.length > 0) {
@@ -506,22 +516,35 @@
         }
       }
 
-      if (!usedBackend) {
-        const baseDaily = activeProd
-          ? Math.max(2, Math.round((Number(activeProd.reorder_point ?? 10) / 4) * 10) / 10)
-          : (18 + ((storeVal * 7 + itemVal * 3) % 24));
-        const seed = activeProd ? (String(activeProd.name).length + baseDaily) : (storeVal * 13 + itemVal);
+      if (!usedBackend && mode === 'benchmark') {
+        const baseDaily = (18 + ((storeVal * 7 + itemVal * 3) % 24));
+        const seed = (storeVal * 13 + itemVal);
         const fb = buildLocalDeterministicSeries(seed, fcHorizon, baseDaily);
         rawHistory = fb.history;
         rawForecast = fb.forecast;
       }
 
-      const grouped = groupWeekly(rawHistory, rawForecast);
-      renderForecastChart(grouped.history, grouped.forecast);
+      const insufficientCatalog = (mode === 'catalog') && (!activeProd || !catalogMeta || catalogMeta.has_sufficient_data === false);
 
-      const fcTotal = rawForecast.reduce(function(a, f) { return a + (Number(f.predicted_sales ?? f.yhat ?? 0)); }, 0);
-      const fcAvg = rawForecast.length ? (fcTotal / rawForecast.length) : 0;
-      const fcPeak = rawForecast.reduce(function(m, f) { return Math.max(m, Number(f.predicted_sales ?? f.yhat ?? 0)); }, 0);
+      if (insufficientCatalog) {
+        const svg = document.getElementById('fc-main-svg');
+        const xAxis = document.getElementById('forecast-x-axis');
+        if (rawHistory.length > 0) {
+          renderForecastChart(rawHistory, []);
+        } else {
+          if (svg) {
+            svg.innerHTML = `<text x="360" y="115" text-anchor="middle" fill="var(--text-secondary)" font-size="13" font-family="Hanken Grotesk, sans-serif">Not enough sales history yet. Start recording sales to build your demand forecast.</text>`;
+          }
+          if (xAxis) xAxis.innerHTML = '';
+        }
+      } else {
+        const grouped = groupWeekly(rawHistory, rawForecast);
+        renderForecastChart(grouped.history, grouped.forecast);
+      }
+
+      const fcTotal = insufficientCatalog ? 0 : rawForecast.reduce(function(a, f) { return a + (Number(f.predicted_sales ?? f.yhat ?? 0)); }, 0);
+      const fcAvg = (!insufficientCatalog && rawForecast.length) ? (fcTotal / rawForecast.length) : 0;
+      const fcPeak = insufficientCatalog ? 0 : rawForecast.reduce(function(m, f) { return Math.max(m, Number(f.predicted_sales ?? f.yhat ?? 0)); }, 0);
 
       document.getElementById('fc-metric-avg').textContent = `${fcAvg.toFixed(1)} u/d`;
       document.getElementById('fc-metric-total').textContent = `${Math.round(fcTotal)} units`;
@@ -625,8 +648,19 @@
       }
 
       if (badgeEl) {
-        badgeEl.className = usedBackend ? 'ed-badge ed-badge-success' : 'ed-badge ed-badge-warning';
-        badgeEl.textContent = usedBackend ? `Live FastAPI (${model})` : 'Offline Projection Mode';
+        if (insufficientCatalog) {
+          badgeEl.className = 'ed-badge ed-badge-warning';
+          badgeEl.textContent = 'Insufficient Sales History';
+        } else if (mode === 'catalog' && catalogMeta && catalogMeta.is_preliminary) {
+          badgeEl.className = 'ed-badge ed-badge-warning';
+          badgeEl.textContent = 'Preliminary Forecast (7+ Days)';
+        } else if (mode === 'catalog' && catalogMeta) {
+          badgeEl.className = 'ed-badge ed-badge-success';
+          badgeEl.textContent = `Live Store Forecast (${catalogMeta.model_used || model})`;
+        } else {
+          badgeEl.className = usedBackend ? 'ed-badge ed-badge-success' : 'ed-badge ed-badge-warning';
+          badgeEl.textContent = usedBackend ? `Live FastAPI (${model})` : 'Offline Projection Mode';
+        }
       }
 
       // Business vs Technical Explanation
@@ -635,18 +669,45 @@
         : fcAvg;
       const liftPct = histAvg > 0 ? Math.round(((fcAvg - histAvg) / histAvg) * 100) : 0;
       const liftPill = document.getElementById('fc-lift-pill');
-      if (liftPill) liftPill.textContent = `${liftPct >= 0 ? '+' : ''}${liftPct}% vs Recent Avg`;
+      if (liftPill) {
+        if (insufficientCatalog) {
+          liftPill.textContent = 'Awaiting Sales History';
+        } else if (mode === 'catalog' && catalogMeta && catalogMeta.is_preliminary) {
+          liftPill.textContent = `Preliminary • ${liftPct >= 0 ? '+' : ''}${liftPct}% vs Recent Avg`;
+        } else {
+          liftPill.textContent = `${liftPct >= 0 ? '+' : ''}${liftPct}% vs Recent Avg`;
+        }
+      }
 
       const bizEl = document.getElementById('fc-biz-summary');
       if (bizEl) {
-        bizEl.textContent = `Over the next ${fcHorizon} days, customers are projected to buy roughly ${Math.round(fcTotal)} total units (about ${fcAvg.toFixed(1)} per day, peaking around ${fcPeak.toFixed(1)} on busy weekend days). Keep at least ${netCalc.safety_stock_target} units as a safety reserve.`;
+        if (insufficientCatalog) {
+          const detailNote = (catalogMeta && catalogMeta.detail) ? (' ' + catalogMeta.detail) : '';
+          bizEl.textContent = 'Not enough sales history yet. Start recording sales to build your demand forecast.' + detailNote;
+        } else if (mode === 'catalog' && catalogMeta && catalogMeta.is_preliminary) {
+          bizEl.textContent = `${catalogMeta.message} Projected ${Math.round(fcTotal)} units over the next ${fcHorizon} days (~${fcAvg.toFixed(1)}/day). Treat this as an early estimate until 14+ days of sales are recorded.`;
+        } else {
+          bizEl.textContent = `Over the next ${fcHorizon} days, customers are projected to buy roughly ${Math.round(fcTotal)} total units (about ${fcAvg.toFixed(1)} per day, peaking around ${fcPeak.toFixed(1)} on busy weekend days). Keep at least ${netCalc.safety_stock_target} units as a safety reserve.`;
+        }
       }
       const techEl = document.getElementById('fc-tech-summary');
       if (techEl) {
-        techEl.innerHTML = `
-          <div><strong>Engine:</strong> ${SmartStock.escapeHtml(model)} recursive horizon=${fcHorizon}d • <strong>Source:</strong> ${usedBackend ? 'GET /api/v1/forecast SQLite lag features' : 'Deterministic seasonality proxy (FastAPI :8000 unreachable)'}</div>
-          <div><strong>Net Math:</strong> Q = max(0, D_horizon + SS - (I_onhand + I_onorder)) = max(0, ${netCalc.forecast_horizon_demand} + ${netCalc.safety_stock_target} - ${netCalc.available_supply}) = ${netCalc.net_recommended_order_qty} units.</div>
-        `;
+        if (insufficientCatalog) {
+          const obs = catalogMeta ? (catalogMeta.observed_days || 0) : 0;
+          const act = catalogMeta ? (catalogMeta.active_sale_days || 0) : 0;
+          techEl.innerHTML = `
+            <div><strong>Engine:</strong> Gated (Insufficient Data) • <strong>Observed Span:</strong> ${obs}d (${act} active sale days) • <strong>Source:</strong> Authenticated SQLite <code>app_sales</code></div>
+            <div><strong>Policy:</strong> Minimum 7-day observation span and 3 active sale days required before producing a preliminary forecast.</div>
+          `;
+        } else {
+          const srcLabel = (mode === 'catalog')
+            ? `POST /api/v1/user/forecast (${SmartStock.escapeHtml(catalogMeta?.model_used || model)})`
+            : (usedBackend ? 'POST /forecast SQLite lag features' : 'Deterministic seasonality proxy (FastAPI :8000 unreachable)');
+          techEl.innerHTML = `
+            <div><strong>Engine:</strong> ${SmartStock.escapeHtml(catalogMeta?.model_used || model)} horizon=${fcHorizon}d • <strong>Source:</strong> ${srcLabel}</div>
+            <div><strong>Net Math:</strong> Q = max(0, D_horizon + SS - (I_onhand + I_onorder)) = max(0, ${netCalc.forecast_horizon_demand} + ${netCalc.safety_stock_target} - ${netCalc.available_supply}) = ${netCalc.net_recommended_order_qty} units.</div>
+          `;
+        }
       }
     }
 

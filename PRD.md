@@ -1,34 +1,36 @@
-# PRD: Mobile UI & PWA Responsiveness Repair
+# PRD: Data Persistence, Sales History & New Product Forecasting Fix
 
-## 1. Problem Statement
-When SmartStock is opened on a mobile device or installed as a Progressive Web App (PWA) / native iOS app on iPhone:
-1. **Top Header & Dynamic Island Collision**: The top header is positioned at `top: 0` without iOS safe-area top padding, causing the header, title, hamburger menu, and action buttons to overlap with the iPhone's Dynamic Island and status bar.
-2. **Bottom Navigation Scroll Drift**: The bottom navigation moves up with page scrolling instead of remaining firmly pinned to the bottom of the viewport, and lacks safe-area bottom padding to avoid the iPhone home indicator.
-3. **Mobile Layout & Viewport Clipping**: On mobile screens (< 768px / 390px-430px), nested scrolling, table widths, and input focus triggers automatic zoom in iOS Safari due to font-size < 16px.
-4. **Desktop Preservation Invariant**: Desktop website functionality and aesthetics are already working properly and must remain 100% intact with zero visual or behavioral regressions.
+## 1. Root Causes Identified
+1. **Sales History Disappearing After Logout/Login**:
+   - `SmartStock.getSales()` and `SmartStock.getRevenue()` in `stitch/smartstock-bridge.js` read exclusively from `localStorage`, which is wiped by `purgeAllTenantData()` on `signOut()` and `signIn()`.
+   - The frontend never called `GET /api/v1/user/sales` to hydrate persisted sales from SQLite (`app_sales`) after login or page load.
+   - `SmartStock.updateStock()` fired `POST /api/v1/user/sales` without `await`, without checking `!resp.ok`, and without generating a default `idempotency_key`; positive stock adjustments (`delta > 0`) were not synced to `PUT /api/v1/user/products/{id}`.
+2. **Fake Demand Forecasts for New Shops & New Products**:
+   - `stitch/screens/04_forecasts.html` (`loadForecastData`) had no backend user-catalog forecasting endpoint; in `catalog` mode it fell through to `buildLocalDeterministicSeries()` which fabricated 14 days of synthetic history and predictions using `Math.sin()` and `reorder_point / 4`.
+   - `SmartStock.renderDemandVelocity()` in `stitch/smartstock-bridge.js` fabricated predicted demand bars (`5% of stock_on_hand`) even when `allSales.length === 0`.
 
-## 2. Requirements & Acceptance Criteria
-### A. Top Header & Safe Area
-- Header uses `padding-top: env(safe-area-inset-top, 0px)` and height `calc(56px + env(safe-area-inset-top, 0px))` on mobile (< 1024px).
-- Dynamic Island and status bar never obscure any header buttons, title, or menu.
-- Hamburger menu button has minimum 44x44px touch area and is instantly clickable.
-- Profile, settings, and logout options are easily accessible.
-- Mobile drawer (`#side-drawer`) applies safe-area insets at top and bottom so close button and sign-out button are accessible.
+## 2. Solution Architecture
+### A. Backend (`app/main.py`)
+- Add `POST /api/v1/user/forecast` authenticated endpoint strictly scoped to `current_user["email"]`:
+  - Queries `app_products WHERE id = ? AND user_email = ?` and `app_sales WHERE user_email = ? AND (product_id = ? OR LOWER(product_name) = LOWER(?)) ORDER BY timestamp ASC`.
+  - Aggregates genuine daily unit sales from first sale date to today (zero-filling only days between first sale and today).
+  - If 0 sales or `< 7` days of observation span / `< 3` active sale days: returns `status: "insufficient_history"`, `has_sufficient_data: false`, `forecast: []`, and message `"Not enough sales history yet. Start recording sales to build your demand forecast."`.
+  - If `7 <= observed_days < 14` (and >= 3 active sale days): returns `status: "preliminary"`, `is_preliminary: true`, using `forecast_seasonal_naive` / damped average from `app/services/forecasting.py`, clearly labeled with limitations.
+  - If `observed_days >= 14`: runs `fit_predict_holt_winters` or `RandomForestRegressor` (via `app/services/forecasting.py` / `features.py`) on genuine store history, returning `status: "ready"`, `is_preliminary: false`.
+  - If data is irregular or all-zero in recent window, explains the limitation instead of inventing demand.
 
-### B. Fixed Bottom Navigation
-- Pinned to bottom: `position: fixed !important; bottom: 0 !important; left: 0 !important; right: 0 !important;`.
-- Hardware compositor layer via `-webkit-transform: translate3d(0, 0, 0); transform: translate3d(0, 0, 0);` to eliminate scrolling drift during kinetic/rubber-band scrolling.
-- Height accounts for iPhone home indicator: `height: calc(56px + env(safe-area-inset-bottom, 0px)) !important; padding-bottom: env(safe-area-inset-bottom, 0px) !important;`.
-- Page content has bottom padding `calc(72px + env(safe-area-inset-bottom, 0px))` to prevent content hiding.
-- All 5 buttons (Home, Stock, POS, AI, Advisor) have min 48px touch targets and route correctly.
+### B. Frontend Persistence & Sync (`stitch/smartstock-bridge.js`)
+- Add `syncSales()` calling `GET /api/v1/user/sales` (scoped by bearer token), normalizing records, caching in user-scoped `localStorage`, and reconciling `smartstock_revenue` strictly from persisted sales.
+- Call `await this.syncSales()` during `signIn()`, `bindLivePageData()` (initial hydration per page load), and after POS/stock mutations.
+- Make `getRevenue()` compute from `getSales()` if `smartstock_revenue` is unhydrated, guaranteeing ledger reconciliation.
+- Make `updateStock()` `await` `POST /api/v1/user/sales` (with auto-generated `idempotency_key`) BEFORE mutating local state when authenticated; abort/rollback if server rejects; sync `delta > 0` via `PUT /api/v1/user/products/{id}`.
+- In `renderDemandVelocity()`, if `allSales.length === 0`, show empty-state message instead of synthetic 5% stock fallback.
 
-### C. Mobile Scrolling & Form UX
-- Prevent horizontal scroll: `overflow-x: hidden` on viewport.
-- Inputs, selects, and textareas have `font-size: 16px` on mobile to prevent iOS Safari auto-zoom.
-- Horizontally scrollable tables and tab lists use `-webkit-overflow-scrolling: touch;`.
-- `01_signin.html` respects `env(safe-area-inset-top, 0px)` so the logo and theme button sit below the status bar.
-- `05_replenishment.html` sticky dispatch bar respects `env(safe-area-inset-bottom, 0px)` and rests safely above the bottom navigation.
+### C. Forecasting UI (`stitch/screens/04_forecasts.html`)
+- In `catalog` mode, call `POST /api/v1/user/forecast` for the selected product.
+- Never call `buildLocalDeterministicSeries()` for real store catalog products.
+- Render clear insufficient-history state (`"Not enough sales history yet. Start recording sales to build your demand forecast."`), zero out horizon demand in the Order Calculator when insufficient, and show clear Preliminary Forecast badge & limitations when `is_preliminary === true`.
 
-### D. Desktop Website Preservation
-- All mobile modifications are strictly scoped to `@media (max-width: 1023px)`.
-- Desktop viewports (>= 1024px) remain identical to the existing production baseline.
+## 3. Database Safety
+- Verified online SQLite backup created at `data/supply_chain_backup_20261130_persistence_fix.db` (`PRAGMA integrity_check;` = `ok`).
+- Zero schema drops, zero truncations, zero account resets.
