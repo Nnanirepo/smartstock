@@ -3,6 +3,17 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <!-- Progressive Web App & iOS Home Screen Metadata -->
+  <link rel=manifest href="../manifest.webmanifest">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="SmartStock">
+  <link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+  <link rel="icon" type="image/png" sizes="192x192" href="../assets/icon-192.png">
+  <link rel="icon" type="image/png" sizes="512x512" href="../assets/icon-512.png">
+  <link rel="icon" type="image/svg+xml" href="../assets/smartstock-logo.svg">
+  <meta name="theme-color" content="#0B3127">
   <title>SmartStock — Anomaly &amp; Exception Monitor</title>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,600;1,6..72,400&family=Hanken+Grotesk:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@20..48,100..700,0..1,-50..200">
   <script src="https://cdn.tailwindcss.com"></script>
@@ -41,7 +52,7 @@
     })();
   </script>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-  <script src="../smartstock-bridge.js"></script>
+  <script src="../smartstock-bridge.js?v=2.8"></script>
   <script src="../editorial-shell.js"></script>
 </head>
 <body class="min-h-screen antialiased">
@@ -186,17 +197,103 @@
       const store = parseInt(document.getElementById('anom-store')?.value || '1', 10);
       const item = parseInt(document.getElementById('anom-item')?.value || '1', 10);
       const method = document.getElementById('anom-method')?.value || 'any';
+      const intelMode = (window.SmartStockEditorial && window.SmartStockEditorial.getIntelligenceMode)
+        ? window.SmartStockEditorial.getIntelligenceMode()
+        : 'business';
 
-      let rows = await SmartStock.fetchBackendAnomalies(store, item, method);
-      const live = Array.isArray(rows);
-      if (!live) {
-        rows = offlineSampleAnomalies(store, item, method);
+      let rows = null;
+      let live = false;
+      let usingStoreAnomalies = false;
+
+      if (intelMode === 'business' && window.SmartStock && SmartStock.getAuthToken && SmartStock.getAuthToken()) {
+        try {
+          const base = (SmartStock.config && SmartStock.config.apiBaseUrl) || '';
+          const res = base ? await fetch(`${base}/api/v1/user/anomalies`, { headers: SmartStock.getAuthHeaders() }) : null;
+          if (res && res.ok) {
+            const payload = await res.json();
+            const storeRows = Array.isArray(payload.anomalies) ? payload.anomalies : [];
+            rows = storeRows.map(a => ({
+              date: a.date,
+              sales: Number(a.metric_value) || 0,
+              z_score: Number(a.z_score) || 0,
+              z_flag: Math.abs(Number(a.z_score) || 0) >= 2.2 ? 1 : 0,
+              iqr_flag: Number(a.iqr_flag) || 0,
+              product_name: a.product_name,
+              explanation: a.explanation,
+              severity: a.severity
+            })).filter(r => {
+              if (method === 'z') return r.z_flag === 1;
+              if (method === 'iqr') return r.iqr_flag === 1;
+              return true;
+            });
+            live = true;
+            usingStoreAnomalies = true;
+          }
+        } catch (e) {}
+      }
+
+      if (!usingStoreAnomalies) {
+        const sales = (window.SmartStock && SmartStock.getSales) ? SmartStock.getSales() : [];
+        if (Array.isArray(sales) && sales.length >= 2) {
+          const byProdDate = {};
+          sales.forEach(s => {
+            const d = (s.date || String(s.timestamp || '').slice(0, 10));
+            if (!d) return;
+            const pName = s.product_name || s.name || s.sku || 'Store Item';
+            if (!byProdDate[pName]) byProdDate[pName] = {};
+            byProdDate[pName][d] = (byProdDate[pName][d] || 0) + (Number(s.units !== undefined ? s.units : s.qty) || 1);
+          });
+          rows = [];
+          Object.entries(byProdDate).forEach(([pName, dateMap]) => {
+            const dates = Object.keys(dateMap).sort();
+            const vals = dates.map(d => dateMap[d]);
+            if (vals.length === 0) return;
+            const mean = vals.reduce((a, b) => a + b, 0) / vals.length;
+            const std = Math.sqrt(vals.reduce((a, b) => a + Math.pow(b - mean, 2), 0) / vals.length) || 1;
+            const sorted = [...vals].sort((a, b) => a - b);
+            const q1 = sorted[Math.floor(sorted.length * 0.25)] || 0;
+            const q3 = sorted[Math.floor(sorted.length * 0.75)] || 0;
+            const iqr = q3 - q1;
+            const upper = q3 + 1.5 * iqr;
+            dates.forEach(d => {
+              const v = dateMap[d];
+              const z = (v - mean) / std;
+              const zf = (Math.abs(z) >= 2.0 || (vals.length === 1 && v >= 15)) ? 1 : 0;
+              const iqf = (v > upper && v >= Math.max(8, mean * 2.5)) ? 1 : 0;
+              const isSpike = zf === 1 || iqf === 1;
+              if (!isSpike) return;
+              if (method === 'z' && zf !== 1) return;
+              if (method === 'iqr' && iqf !== 1) return;
+              rows.push({
+                date: d,
+                sales: v,
+                z_score: z,
+                z_flag: zf,
+                iqr_flag: iqf,
+                product_name: pName,
+                explanation: z >= 0 ? `Demand spike (${v} units vs avg ${mean.toFixed(1)})` : `Unusual drop (${v} units vs avg ${mean.toFixed(1)})`,
+                severity: (zf && iqf) || v >= Math.max(20, mean * 4) ? 'high' : 'medium'
+              });
+            });
+          });
+          rows.sort((a, b) => (b.date > a.date ? 1 : b.date < a.date ? -1 : b.sales - a.sales));
+          live = true;
+          usingStoreAnomalies = true;
+        } else {
+          rows = await SmartStock.fetchBackendAnomalies(store, item, method);
+          live = Array.isArray(rows);
+          if (!live) {
+            rows = (intelMode === 'technical') ? offlineSampleAnomalies(store, item, method) : [];
+          }
+        }
       }
 
       const srcBadge = document.getElementById('anom-source-badge');
       if (srcBadge) {
         srcBadge.className = live ? 'ed-badge ed-badge-success' : 'ed-badge ed-badge-warning';
-        srcBadge.textContent = live ? 'Live FastAPI (/anomalies)' : 'Offline Sample Preview';
+        srcBadge.textContent = usingStoreAnomalies
+          ? 'My Store Anomalies (Live)'
+          : (live ? 'Benchmark FastAPI (/anomalies)' : 'Offline Preview');
       }
 
       const recent = rows.slice(-40).reverse();

@@ -2,8 +2,34 @@
 <html lang="en" data-theme="light">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>SmartStock AI Suite — Premium Editorial Showcase</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <title>SmartStock — Supply Chain Optimization Engine</title>
+
+  <!-- Progressive Web App & iOS Home Screen Metadata -->
+  <link rel="manifest" href="manifest.webmanifest">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="SmartStock">
+  <link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
+  <link rel="icon" type="image/png" sizes="192x192" href="assets/icon-192.png">
+  <link rel="icon" type="image/png" sizes="512x512" href="assets/icon-512.png">
+  <link rel="icon" type="image/svg+xml" href="assets/smartstock-logo.svg">
+  <meta name="theme-color" content="#0B3127">
+
+  <script>
+    if ('serviceWorker' in navigator && window.location.protocol.startsWith('http')) {
+      window.addEventListener('load', () => {
+        navigator.serviceWorker.register('sw.js?v=2.6').then(reg => {
+          if (reg && reg.update) reg.update();
+        }).catch(() => {});
+      });
+    }
+    // Automatically open the full application screen on mobile or standalone home screen launch
+    if (window.navigator.standalone || window.matchMedia('(display-mode: standalone)').matches || (/iPhone|iPad|iPod|Android/i.test(navigator.userAgent) && !window.location.search.includes('showcase=1'))) {
+      window.location.replace('screens/01_signin.html');
+    }
+  </script>
   <script src="https://cdn.tailwindcss.com"></script>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -79,7 +105,36 @@
   </main>
 
   <script>
-    function setScreen(url) {
+    async function setScreen(url) {
+      if (url.includes('01_signin.html')) {
+        const token = localStorage.getItem('smartstock_token');
+        if (token) {
+          try {
+            const apiHost = window.location && window.location.port === '3000'
+              ? `${window.location.protocol}//${window.location.hostname}:8000`
+              : (window.location && window.location.origin && window.location.protocol !== 'file:' ? window.location.origin : '');
+            if (apiHost) {
+              fetch(`${apiHost}/api/v1/auth/logout`, {
+                method: 'POST',
+                headers: { 'Authorization': 'Bearer ' + token },
+                keepalive: true
+              }).catch(() => {});
+            }
+          } catch (e) {}
+        }
+        try {
+          const preserve = new Set(['smartstock_theme', 'smartstock_intelligence_mode', 'smartstock_production_mode']);
+          const toRemove = [];
+          for (let i = 0; i < localStorage.length; i++) {
+            const k = localStorage.key(i);
+            if (k && k.startsWith('smartstock_') && !preserve.has(k)) {
+              toRemove.push(k);
+            }
+          }
+          toRemove.forEach(k => localStorage.removeItem(k));
+          sessionStorage.clear();
+        } catch (e) {}
+      }
       document.getElementById('stitch-viewport').src = url;
       document.getElementById('open-new-tab').href = url;
       document.querySelectorAll('.screen-btn').forEach(btn => {

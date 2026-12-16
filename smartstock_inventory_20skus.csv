@@ -1,0 +1,21 @@
+sku,product_name,category,cost_price,selling_price,stock
+SKU001,Amul Milk 1L,Dairy,60,66,16
+SKU002,Aashirvaad Atta 5kg,Grains & Staples,260,295,18
+SKU003,Tata Salt 1kg,Grains & Staples,22,28,21
+SKU004,India Gate Basmati Rice 5kg,Grains & Staples,420,480,12
+SKU005,Fortune Sunflower Oil 1L,Oils & Ghee,125,145,19
+SKU006,Britannia Bread 400g,Bakery,38,45,14
+SKU007,Maggi Noodles 70g (Pack of 4),Instant Food,48,56,20
+SKU008,Tata Tea Gold 500g,Beverages,245,285,11
+SKU009,Nescafe Classic 100g,Beverages,295,340,9
+SKU010,Colgate MaxFresh 150g,Personal Care,92,110,17
+SKU011,Dettol Soap 125g,Personal Care,35,42,24
+SKU012,Surf Excel Easy Wash 1kg,Home Care,115,135,15
+SKU013,Vim Dishwash Gel 500ml,Home Care,98,115,13
+SKU014,Parle-G Gold 250g,Snacks,24,30,32
+SKU015,Britannia Good Day 200g,Snacks,33,40,22
+SKU016,Amul Butter 100g,Dairy,50,58,8
+SKU017,Haldiram Bhujia 400g,Snacks,80,95,16
+SKU018,Red Label Tea 500g,Beverages,225,260,10
+SKU019,Kissan Tomato Ketchup 500g,Condiments,102,120,19
+SKU020,Lifebuoy Handwash 200ml,Personal Care,62,75,23

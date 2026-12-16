@@ -4,6 +4,17 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
   <title>SmartStock — Store Morning Briefing</title>
+  <!-- Progressive Web App & iOS Home Screen Metadata -->
+  <link rel="manifest" href="../manifest.webmanifest">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="SmartStock">
+  <link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+  <link rel="icon" type="image/png" sizes="192x192" href="../assets/icon-192.png">
+  <link rel="icon" type="image/png" sizes="512x512" href="../assets/icon-512.png">
+  <link rel="icon" type="image/svg+xml" href="../assets/smartstock-logo.svg">
+  <meta name="theme-color" content="#0B3127">
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,600;1,6..72,400&family=Hanken+Grotesk:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@20..48,100..700,0..1,-50..200">
   <script src="https://cdn.tailwindcss.com"></script>
   <script>
@@ -46,8 +57,9 @@
     })();
   </script>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-  <script src="../smartstock-bridge.js"></script>
+  <script src="../smartstock-bridge.js?v=2.8"></script>
   <script src="../editorial-shell.js"></script>
+  <script src="../migration-center.js?v=2.8"></script>
 </head>
 <body class="min-h-screen antialiased">
 
@@ -97,9 +109,9 @@
               <div>
                 <span class="ed-kicker block mb-1">Period Gross Revenue</span>
                 <div class="flex flex-wrap items-baseline gap-3">
-                  <p class="font-headline-md font-editorial text-4xl sm:text-[42px] font-semibold leading-none tracking-tight" style="color:var(--text-primary);">₹0.00</p>
+                  <p class="font-headline-md font-editorial text-4xl sm:text-[42px] font-semibold leading-none tracking-tight" style="color:var(--text-primary);">₹0</p>
                   <span class="bg-primary-fixed/50 inline-flex items-center font-tabular text-[11px] font-bold px-2 py-0.5 rounded-full" style="color:var(--accent-primary);">
-                    <span class="material-symbols-outlined text-[13px] mr-0.5">remove</span>0.0%
+                    <span class="material-symbols-outlined text-[13px] mr-0.5">remove</span>0%
                   </span>
                 </div>
               </div>
@@ -113,7 +125,7 @@
             <div class="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-4 border-t ed-rule">
               <div>
                 <span class="ed-kicker block mb-1">Inventory Valuation</span>
-                <p class="font-headline-md font-tabular text-xl font-semibold" style="color:var(--text-primary);">₹0.00</p>
+                <p class="font-headline-md font-tabular text-xl font-semibold" style="color:var(--text-primary);">₹0</p>
                 <p class="text-[12px] mt-0.5" style="color:var(--text-secondary);">
                   <span class="font-semibold text-on-surface">0</span> active SKUs
                 </p>
@@ -325,6 +337,25 @@
         }
       }
     };
+
+    // Refresh metrics on sale or sales sync without triggering full page rebind loops
+    document.addEventListener('smartstock:sale-recorded', function() {
+      if (window.SmartStock && typeof window.SmartStock.updateOverviewMetrics === 'function') {
+        window.SmartStock.updateOverviewMetrics();
+      }
+    });
+
+    document.addEventListener('smartstock:sales-updated', function() {
+      if (window.SmartStock && typeof window.SmartStock.updateOverviewMetrics === 'function') {
+        window.SmartStock.updateOverviewMetrics();
+      }
+    });
+
+    document.addEventListener('smartstock:catalog-updated', function(ev) {
+      if (ev.detail && ev.detail.products) {
+        window.SmartStockPageRender(ev.detail.products);
+      }
+    });
   </script>
 </body>
 </html>

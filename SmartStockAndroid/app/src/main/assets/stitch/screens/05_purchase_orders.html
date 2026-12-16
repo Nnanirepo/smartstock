@@ -3,6 +3,17 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <!-- Progressive Web App & iOS Home Screen Metadata -->
+  <link rel=manifest href="../manifest.webmanifest">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="SmartStock">
+  <link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+  <link rel="icon" type="image/png" sizes="192x192" href="../assets/icon-192.png">
+  <link rel="icon" type="image/png" sizes="512x512" href="../assets/icon-512.png">
+  <link rel="icon" type="image/svg+xml" href="../assets/smartstock-logo.svg">
+  <meta name="theme-color" content="#0B3127">
   <title>SmartStock — Procurement &amp; Receiving Desk</title>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,600;1,6..72,400&family=Hanken+Grotesk:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@20..48,100..700,0..1,-50..200">
   <script src="https://cdn.tailwindcss.com"></script>
@@ -41,7 +52,7 @@
     })();
   </script>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-  <script src="../smartstock-bridge.js"></script>
+  <script src="../smartstock-bridge.js?v=2.8"></script>
   <script src="../editorial-shell.js"></script>
 </head>
 <body class="min-h-screen antialiased">
@@ -75,7 +86,7 @@
           <div class="ed-sheet p-4">
             <span class="ed-kicker block mb-1">Open Pipeline</span>
             <p id="po-stat-open" class="font-editorial text-2xl sm:text-3xl font-semibold" style="color:var(--text-primary);">0</p>
-            <p id="po-stat-open-amt" class="text-xs font-tabular mt-0.5" style="color:var(--text-secondary);">₹0.00 committed</p>
+            <p id="po-stat-open-amt" class="text-xs font-tabular mt-0.5" style="color:var(--text-secondary);">₹0 committed</p>
           </div>
           <div class="ed-sheet p-4">
             <span class="ed-kicker block mb-1">In Transit</span>
@@ -235,14 +246,14 @@
       ledgerEl.innerHTML = filtered.map(function(po) {
         const st = po.status || 'ordered';
         const poIdAttr = SmartStock.escapeJsAttr(po.id);
-        const dt = po.created_at ? new Date(po.created_at).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' }) : 'Recent';
+        const dt = po.created_at ? SmartStock.formatDate(po.created_at, true) : 'Recent';
         const amt = Number(po.total_amount ?? po.total_cost) || 0;
         const badgeClass = st === 'completed'
           ? 'ed-badge-success'
-          : (st === 'cancelled' ? 'ed-badge-danger' : (st === 'in_transit' ? 'ed-badge-warning' : 'ed-badge-neutral'));
+          : (st === 'cancelled' ? 'ed-badge-danger' : (st === 'in_transit' || st === 'draft' || st === 'pending' ? 'ed-badge-warning' : 'ed-badge-neutral'));
         const badgeLabel = st === 'completed'
           ? 'Completed • Stocked'
-          : (st === 'cancelled' ? 'Cancelled' : (st === 'in_transit' ? 'In Transit' : 'Ordered'));
+          : (st === 'cancelled' ? 'Cancelled' : (st === 'in_transit' ? 'In Transit' : (st === 'draft' ? 'Draft' : (st === 'pending' ? 'Pending' : 'Ordered'))));
 
         const itemsHtml = Array.isArray(po.items) && po.items.length > 0
           ? po.items.map(function(it) {
@@ -256,7 +267,13 @@
           : `<li class="text-xs" style="color:var(--text-secondary);">Single-batch order summary</li>`;
 
         let actionButtons = '';
-        if (st === 'ordered') {
+        if (st === 'draft' || st === 'pending') {
+          actionButtons = `
+            <button type="button" onclick="handleStatusAdvance('${poIdAttr}', 'ordered')" class="ed-btn-secondary py-1.5 px-3 text-xs">Send / Mark Ordered</button>
+            <button type="button" onclick="SmartStock.receivePO('${poIdAttr}')" class="ed-btn-primary py-1.5 px-3 text-xs">Receive Stock Now</button>
+            <button type="button" onclick="handleStatusAdvance('${poIdAttr}', 'cancelled')" class="ed-btn-secondary py-1.5 px-3 text-xs" style="color:var(--status-danger);">Cancel</button>
+          `;
+        } else if (st === 'ordered') {
           actionButtons = `
             <button type="button" onclick="handleStatusAdvance('${poIdAttr}', 'in_transit')" class="ed-btn-secondary py-1.5 px-3 text-xs">Mark In Transit</button>
             <button type="button" onclick="SmartStock.receivePO('${poIdAttr}')" class="ed-btn-primary py-1.5 px-3 text-xs">Receive Stock Now</button>

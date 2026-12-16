@@ -43,6 +43,7 @@ htmlcov/
 node_modules/
 test-results/
 backups/
+review 2/
 *.png
 bin/
 

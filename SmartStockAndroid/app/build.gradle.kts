@@ -11,8 +11,8 @@ android {
     applicationId = "in.sharmakirana.smartstock"
     minSdk = 24
     targetSdk = 36
-    versionCode = 1
-    versionName = "1.0"
+    versionCode = 11
+    versionName = "2.11.0"
   }
 
   buildTypes {

@@ -192,6 +192,266 @@
         }
     }
 
+    function autoMapColumnsClient(headers) {
+        const map = {};
+        (headers || []).forEach(h => {
+            const k = String(h).toLowerCase().replace(/[^a-z0-9]/g, '');
+            if (k === 'sku' || k === 'skucode' || k === 'itemcode' || k === 'code') map[h] = 'sku';
+            else if (k.includes('productname') || k === 'name' || k === 'itemname' || k === 'item' || k === 'product') map[h] = 'product_name';
+            else if (k.includes('sellingprice') || k === 'price' || k === 'unitprice' || k === 'mrp' || k === 'priceinr') map[h] = 'selling_price';
+            else if (k.includes('purchasecost') || k.includes('unitcost') || k === 'cost' || k === 'costinr' || k === 'costprice') map[h] = 'purchase_cost';
+            else if (k.includes('stockonhand') || k.includes('currentstock') || k === 'stock' || k === 'qty' || k === 'quantity') map[h] = 'current_stock';
+            else if (k.includes('reorder')) map[h] = 'reorder_point';
+            else if (k.includes('safety')) map[h] = 'safety_stock';
+            else if (k.includes('leadtime')) map[h] = 'lead_time_days';
+            else if (k.includes('category')) map[h] = 'category';
+            else if (k.includes('supplier') || k.includes('vendor')) map[h] = 'supplier';
+            else if (k.includes('barcode') || k === 'ean') map[h] = 'barcode';
+            else if (k === 'brand') map[h] = 'brand';
+            else if (k === 'uom' || k.includes('unitofmeasure')) map[h] = 'unit_of_measurement';
+            else if (k.includes('saledate') || k === 'date' || k === 'timestamp') map[h] = 'sale_date';
+            else if (k.includes('qtysold') || k.includes('quantitysold') || k === 'units' || k === 'unitssold') map[h] = 'qty_sold';
+            else if (k.includes('linetotal') || k.includes('saleamount') || k === 'total' || k === 'amount') map[h] = 'line_total';
+            else if (k.includes('invoice') || k.includes('receipt') || k === 'saleid') map[h] = 'invoice_number';
+            else if (k.includes('payment')) map[h] = 'payment_method';
+        });
+        return map;
+    }
+
+    function validateDatasetsClient(datasets) {
+        const valid_records = [];
+        const invalid_records = [];
+        const review_records = [];
+
+        datasets.forEach(ds => {
+            const maps = ds.mappings || {};
+            const invMap = {};
+            Object.keys(maps).forEach(orig => {
+                if (maps[orig]) invMap[maps[orig]] = orig;
+            });
+            const isSales = ds.entity_type === 'sales';
+
+            (ds.rows || []).forEach((raw, idx) => {
+                const rowNum = idx + 2;
+                const getVal = (field) => {
+                    const col = invMap[field];
+                    return col !== undefined && raw[col] !== undefined ? String(raw[col]).trim() : '';
+                };
+
+                if (isSales) {
+                    const pName = getVal('product_name') || getVal('sku');
+                    const units = parseFloat(getVal('qty_sold') || getVal('current_stock') || '1');
+                    const amt = parseFloat(getVal('line_total') || getVal('selling_price') || '0');
+                    const unitPrice = parseFloat(getVal('selling_price') || '0') || (units > 0 && amt > 0 ? Math.round((amt / units) * 100) / 100 : 0);
+                    const rawCost = parseFloat(getVal('purchase_cost'));
+                    const unitCost = (!isNaN(rawCost) && rawCost >= 0) ? rawCost : Math.round(unitPrice * 0.85);
+                    const stock = parseInt(getVal('current_stock') || '25', 10);
+                    if (!pName || isNaN(units) || units <= 0) {
+                        invalid_records.push({ row: rowNum, reason: 'Missing product name/SKU or invalid quantity sold' });
+                        return;
+                    }
+                    valid_records.push({
+                        entity_type: 'sales',
+                        sku: (getVal('sku') || `SKU-${pName.replace(/[^a-zA-Z0-9]/g, '').slice(0, 6).toUpperCase() || rowNum}`).toUpperCase(),
+                        product_name: pName,
+                        unit_price: unitPrice > 0 ? unitPrice : 50,
+                        unit_cost: unitCost,
+                        stock_on_hand: isNaN(stock) || stock < 0 ? 25 : stock,
+                        category_name: getVal('category') || 'Groceries & Grains',
+                        supplier: getVal('supplier') || 'General Wholesale',
+                        units: Math.round(units),
+                        sale_amount: isNaN(amt) ? 0 : amt,
+                        timestamp: getVal('sale_date') || new Date().toISOString(),
+                        invoice_number: getVal('invoice_number') || `IMP-${Date.now()}-${rowNum}`,
+                        payment_method: getVal('payment_method') || 'Cash'
+                    });
+                } else {
+                    const name = getVal('product_name');
+                    const price = parseFloat(getVal('selling_price') || '0');
+                    const rawCost = parseFloat(getVal('purchase_cost'));
+                    const cost = (!isNaN(rawCost) && rawCost >= 0) ? rawCost : Math.round((isNaN(price) ? 0 : price) * 0.85);
+                    const stock = parseInt(getVal('current_stock') || '0', 10);
+                    const rop = parseInt(getVal('reorder_point') || '5', 10);
+                    if (!name) {
+                        invalid_records.push({ row: rowNum, reason: 'Missing Product Name' });
+                        return;
+                    }
+                    if (isNaN(price) || price <= 0) {
+                        invalid_records.push({ row: rowNum, reason: `Invalid Selling Price for "${name}"` });
+                        return;
+                    }
+                    const sku = (getVal('sku') || `SKU-${Math.floor(1000 + Math.random() * 9000)}-${rowNum}`).toUpperCase();
+                    const finalStock = isNaN(stock) || stock < 0 ? 0 : stock;
+                    const finalRop = isNaN(rop) || rop < 0 ? 5 : rop;
+                    valid_records.push({
+                        entity_type: 'products',
+                        sku,
+                        name,
+                        unit_price: price,
+                        unit_cost: cost,
+                        stock_on_hand: finalStock,
+                        reorder_point: finalRop,
+                        safety_stock: Math.max(2, Math.floor(finalRop * 0.7)),
+                        lead_time_days: parseInt(getVal('lead_time_days') || '7', 10) || 7,
+                        category_name: getVal('category') || 'Groceries & Grains',
+                        supplier: getVal('supplier') || 'General Wholesale',
+                        barcode: getVal('barcode'),
+                        brand: getVal('brand'),
+                        unit_of_measurement: getVal('unit_of_measurement') || 'unit',
+                        status: finalStock <= 0 ? 'out_of_stock' : (finalStock <= finalRop ? 'low_stock' : 'active')
+                    });
+                }
+            });
+        });
+
+        return {
+            counts: {
+                valid: valid_records.length,
+                review: review_records.length,
+                invalid: invalid_records.length,
+                total: valid_records.length + review_records.length + invalid_records.length
+            },
+            valid_records,
+            review_records,
+            invalid_records
+        };
+    }
+
+    async function commitToSupabaseClient(records, mode) {
+        const sb = window.SmartStock && SmartStock.client ? SmartStock.client() : null;
+        const shopId = window.SmartStock && SmartStock.getActiveShopId ? SmartStock.getActiveShopId() : null;
+        if (!sb || !shopId) {
+            throw new Error('Please sign in to your cloud store account before importing.');
+        }
+
+        const prodRecords = records.filter(r => r.entity_type !== 'sales');
+        const salesRecords = records.filter(r => r.entity_type === 'sales');
+        let productsImported = 0;
+        let salesImported = 0;
+
+        if (prodRecords.length > 0) {
+            if (mode === 'replace_all') {
+                await sb.from('products').delete().eq('shop_id', shopId);
+            }
+            const payload = prodRecords.map(p => ({
+                shop_id: shopId,
+                sku: p.sku,
+                name: p.name,
+                unit_price: p.unit_price,
+                unit_cost: p.unit_cost,
+                stock_on_hand: p.stock_on_hand,
+                reorder_point: p.reorder_point,
+                safety_stock: p.safety_stock,
+                lead_time_days: p.lead_time_days,
+                category_name: p.category_name,
+                supplier: p.supplier,
+                barcode: p.barcode || '',
+                brand: p.brand || '',
+                unit_of_measurement: p.unit_of_measurement || 'unit',
+                status: p.status
+            }));
+            const CHUNK = 100;
+            for (let i = 0; i < payload.length; i += CHUNK) {
+                const { error } = await sb.from('products').upsert(payload.slice(i, i + CHUNK), { onConflict: 'shop_id,sku' });
+                if (error) throw new Error(error.message || 'Cloud product import failed.');
+            }
+            productsImported = payload.length;
+        }
+
+        if (salesRecords.length > 0) {
+            // Auto-upsert unique products referenced in combined sales+product spreadsheets
+            const uniqueProdMap = new Map();
+            salesRecords.forEach(s => {
+                const key = s.sku || s.product_name;
+                if (key && !uniqueProdMap.has(key)) {
+                    uniqueProdMap.set(key, {
+                        shop_id: shopId,
+                        sku: s.sku,
+                        name: s.product_name,
+                        unit_price: s.unit_price || 50,
+                        unit_cost: s.unit_cost || 40,
+                        stock_on_hand: s.stock_on_hand ?? 25,
+                        reorder_point: 5,
+                        safety_stock: 3,
+                        lead_time_days: 7,
+                        category_name: s.category_name || 'Groceries & Grains',
+                        supplier: s.supplier || 'General Wholesale',
+                        status: (s.stock_on_hand ?? 25) <= 0 ? 'out_of_stock' : 'active'
+                    });
+                }
+            });
+            const derivedProds = Array.from(uniqueProdMap.values());
+            if (derivedProds.length > 0 && prodRecords.length === 0) {
+                const CHUNK_P = 100;
+                for (let i = 0; i < derivedProds.length; i += CHUNK_P) {
+                    const { error: dpErr } = await sb.from('products').upsert(derivedProds.slice(i, i + CHUNK_P), { onConflict: 'shop_id,sku' });
+                    if (dpErr) throw new Error(dpErr.message || 'Cloud product creation from sales CSV failed.');
+                }
+                productsImported += derivedProds.length;
+            }
+
+            const txPayload = salesRecords.map((s, idx) => ({
+                shop_id: shopId,
+                receipt_number: s.invoice_number || `IMP-${Date.now()}-${idx}`,
+                invoice_number: s.invoice_number || `IMP-${Date.now()}-${idx}`,
+                customer_name: 'Imported Sale',
+                total_amount: s.sale_amount,
+                payment_method: s.payment_method || 'Cash',
+                sales_channel: 'Import',
+                idempotency_key: `imp-${shopId}-${s.invoice_number}-${idx}-${Date.now()}`,
+                created_at: s.timestamp
+            }));
+            const CHUNK = 100;
+            const { data: shopProds } = await sb.from('products').select('id, sku, name').eq('shop_id', shopId);
+            const prodBySku = new Map();
+            const prodByName = new Map();
+            (shopProds || []).forEach(p => {
+                if (p.sku) prodBySku.set(String(p.sku).toUpperCase(), p.id);
+                if (p.name) prodByName.set(String(p.name).toLowerCase().trim(), p.id);
+            });
+
+            for (let i = 0; i < txPayload.length; i += CHUNK) {
+                const batchTx = txPayload.slice(i, i + CHUNK);
+                const batchSrc = salesRecords.slice(i, i + CHUNK);
+                const { data: insertedTx, error } = await sb.from('sales_transactions').upsert(batchTx, { onConflict: 'shop_id,receipt_number', ignoreDuplicates: true }).select('id');
+                if (error) throw new Error(error.message || 'Cloud sales import failed.');
+                if (Array.isArray(insertedTx) && insertedTx.length > 0) {
+                    const itemRows = [];
+                    insertedTx.forEach((txRow, idx) => {
+                        const src = batchSrc[idx];
+                        if (!src) return;
+                        const pid = prodBySku.get(String(src.sku || '').toUpperCase()) || prodByName.get(String(src.product_name || '').toLowerCase().trim());
+                        if (pid) {
+                            itemRows.push({
+                                transaction_id: txRow.id,
+                                product_id: pid,
+                                quantity: Math.max(1, Number(src.units) || 1),
+                                unit_price: Number(src.unit_price) || 0,
+                                subtotal: Number(src.sale_amount) || 0
+                            });
+                        }
+                    });
+                    if (itemRows.length > 0) {
+                        const { error: itemErr } = await sb.from('sales_items').insert(itemRows);
+                        if (itemErr) console.warn('sales_items import notice:', itemErr.message);
+                    }
+                }
+            }
+            salesImported = txPayload.length;
+        }
+
+        return {
+            status: 'ok',
+            batch_id: 'cloud-' + Date.now(),
+            summary: {
+                products_imported: productsImported,
+                products_updated: 0,
+                sales_imported: salesImported,
+                duplicates_skipped: 0
+            }
+        };
+    }
+
     function downloadSampleTemplate(kind) {
         const templates = {
             products: 'sku,product_name,category,selling_price,purchase_cost,current_stock,reorder_point,supplier\nSKU-001,Aashirvaad Atta 5kg,Groceries & Grains,275,235,28,10,ITC Limited\nSKU-002,Tata Salt 1kg,Oils & Spices,28,22,60,20,Tata Consumer',
@@ -290,7 +550,7 @@
             const r = v.reconciliation || {};
             const previewRows = (v.valid_records || []).slice(0, 5);
             const totalRows = (c.valid || 0) + (c.duplicates || 0) + (c.invalid || 0) + (c.needs_review || 0);
-            const isSales = (v.valid_records || []).some(rec => rec.entity === 'sales');
+            const isSales = (v.valid_records || []).some(rec => rec.entity === 'sales' || rec.entity_type === 'sales');
 
             bodyHtml = `
                 <div class="space-y-4">
@@ -530,26 +790,41 @@
                     return;
                 }
 
-                // Analyze and auto-map
+                // Analyze and auto-map (backend first, client-side fallback for Vercel & Mobile)
                 const base = getApiBase();
                 for (const f of migrationState.files) {
-                    const resp = await fetch(`${base}/api/v1/user/import/analyze`, {
-                        method: 'POST',
-                        headers: getHeaders({ 'Content-Type': 'application/json' }),
-                        body: JSON.stringify({
-                            file_name: f.fileName,
-                            headers: f.headers,
-                            sample_rows: f.rows.slice(0, 5)
-                        })
-                    });
-                    if (resp.ok) {
-                        const data = await resp.json();
-                        f.analysis = data;
-                        f.entityType = data.detected_entity_type || f.entityType || 'products';
-                        f.mappings = {};
-                        (data.columns || []).forEach(c => {
-                            if (c.suggested_field) f.mappings[c.original_column] = c.suggested_field;
-                        });
+                    let analyzed = false;
+                    if (base) {
+                        try {
+                            const resp = await fetch(`${base}/api/v1/user/import/analyze`, {
+                                method: 'POST',
+                                headers: getHeaders({ 'Content-Type': 'application/json' }),
+                                body: JSON.stringify({
+                                    file_name: f.fileName,
+                                    headers: f.headers,
+                                    sample_rows: f.rows.slice(0, 5)
+                                })
+                            });
+                            if (resp.ok) {
+                                const data = await resp.json();
+                                f.analysis = data;
+                                f.entityType = data.detected_entity_type || f.entityType || 'products';
+                                f.mappings = {};
+                                (data.columns || []).forEach(c => {
+                                    if (c.suggested_field) f.mappings[c.original_column] = c.suggested_field;
+                                });
+                                analyzed = true;
+                            }
+                        } catch (e) {}
+                    }
+                    if (!analyzed) {
+                        f.mappings = autoMapColumnsClient(f.headers);
+                        const mappedVals = Object.values(f.mappings);
+                        if (mappedVals.includes('qty_sold') || mappedVals.includes('sale_date')) {
+                            f.entityType = 'sales';
+                        } else if (mappedVals.includes('stock') || mappedVals.includes('cost_price')) {
+                            f.entityType = 'products';
+                        }
                     }
                 }
 
@@ -565,18 +840,24 @@
                     rows: f.rows
                 }));
 
-                const vResp = await fetch(`${base}/api/v1/user/import/validate`, {
-                    method: 'POST',
-                    headers: getHeaders({ 'Content-Type': 'application/json' }),
-                    body: JSON.stringify({ mode: migrationState.mode, datasets })
-                });
-
-                if (vResp.ok) {
-                    migrationState.validation = await vResp.json();
-                    migrationState.step = 2; // Step 2: Preview
-                } else {
-                    const err = await vResp.json().catch(() => ({}));
-                    if (window.SmartStock) SmartStock.showToast(err.detail || 'Validation failed', 'error');
+                let validated = false;
+                if (base) {
+                    try {
+                        const vResp = await fetch(`${base}/api/v1/user/import/validate`, {
+                            method: 'POST',
+                            headers: getHeaders({ 'Content-Type': 'application/json' }),
+                            body: JSON.stringify({ mode: migrationState.mode, datasets })
+                        });
+                        if (vResp.ok) {
+                            migrationState.validation = await vResp.json();
+                            migrationState.step = 2;
+                            validated = true;
+                        }
+                    } catch (e) {}
+                }
+                if (!validated) {
+                    migrationState.validation = validateDatasetsClient(datasets);
+                    migrationState.step = 2;
                 }
             } catch (err) {
                 console.error('File parsing error:', err);
@@ -603,23 +884,28 @@
 
             const base = getApiBase();
             try {
-                const resp = await fetch(`${base}/api/v1/user/import/commit`, {
-                    method: 'POST',
-                    headers: getHeaders({ 'Content-Type': 'application/json' }),
-                    body: JSON.stringify({
-                        mode: migrationState.mode,
-                        file_names: migrationState.files.map(f => f.fileName),
-                        validation_counts: v.counts || {},
-                        records: allToCommit
-                    })
-                });
-
-                if (!resp.ok) {
-                    const err = await resp.json().catch(() => ({}));
-                    throw new Error(err.detail || 'Import commit failed on server');
+                let committed = false;
+                if (base) {
+                    try {
+                        const resp = await fetch(`${base}/api/v1/user/import/commit`, {
+                            method: 'POST',
+                            headers: getHeaders({ 'Content-Type': 'application/json' }),
+                            body: JSON.stringify({
+                                mode: migrationState.mode,
+                                file_names: migrationState.files.map(f => f.fileName),
+                                validation_counts: v.counts || {},
+                                records: allToCommit
+                            })
+                        });
+                        if (resp.ok) {
+                            migrationState.commitResult = await resp.json();
+                            committed = true;
+                        }
+                    } catch (e) {}
                 }
-
-                migrationState.commitResult = await resp.json();
+                if (!committed) {
+                    migrationState.commitResult = await commitToSupabaseClient(allToCommit, migrationState.mode);
+                }
                 migrationState.step = 3; // Step 3: Complete
 
                 if (window.SmartStock) {

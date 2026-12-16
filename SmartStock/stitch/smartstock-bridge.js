@@ -5,12 +5,21 @@
  */
 
 (function (window) {
+    const IS_MOBILE_STANDALONE = Boolean(
+        (window.__SMARTSTOCK_CONFIG__ && window.__SMARTSTOCK_CONFIG__.IS_MOBILE_STANDALONE) ||
+        (typeof window !== 'undefined' && window.location && window.location.protocol === 'file:')
+    );
     const SUPABASE_URL = (window.__SMARTSTOCK_CONFIG__ && window.__SMARTSTOCK_CONFIG__.SUPABASE_URL) || localStorage.getItem('smartstock_supabase_url') || 'https://txpvoqdecsjpmklelxdb.supabase.co';
     const SUPABASE_ANON_KEY = (window.__SMARTSTOCK_CONFIG__ && window.__SMARTSTOCK_CONFIG__.SUPABASE_ANON_KEY) || localStorage.getItem('smartstock_supabase_anon_key') || 'sb_publishable_DqASD4D7F49BYOwTNS9Q0w_ZgVLe4fZ';
-    const API_BASE_URL = (window.__SMARTSTOCK_CONFIG__ && window.__SMARTSTOCK_CONFIG__.API_BASE_URL) || 
-        (window.location && window.location.port === '3000' 
-            ? `${window.location.protocol}//${window.location.hostname}:8000` 
-            : (window.location && window.location.origin ? window.location.origin : 'http://localhost:8000'));
+    const RAW_CONFIG_API = (window.__SMARTSTOCK_CONFIG__ && typeof window.__SMARTSTOCK_CONFIG__.API_BASE_URL === 'string')
+        ? window.__SMARTSTOCK_CONFIG__.API_BASE_URL.trim()
+        : null;
+    const API_BASE_URL = IS_MOBILE_STANDALONE
+        ? (RAW_CONFIG_API || '')
+        : (RAW_CONFIG_API ||
+            (window.location && window.location.port === '3000'
+                ? `${window.location.protocol}//${window.location.hostname}:8000`
+                : (window.location && window.location.origin && window.location.protocol !== 'file:' ? window.location.origin : '')));
     const DEFAULT_SHOP_ID = 'b3bccd6d-875b-46e6-ade5-d9e8069b8b08';
 
     let _mutationQueue = Promise.resolve();
@@ -18,6 +27,65 @@
         const next = _mutationQueue.then(() => fn());
         _mutationQueue = next.catch(() => {});
         return next;
+    }
+
+    function isLikelyNetworkError(err) {
+        if (!err) return false;
+        const msg = String(err.message || err.error_description || err).toLowerCase();
+        return (
+            (typeof navigator !== 'undefined' && navigator.onLine === false) ||
+            msg.includes('failed to fetch') ||
+            msg.includes('networkerror') ||
+            msg.includes('network request failed') ||
+            msg.includes('timeout') ||
+            msg.includes('offline') ||
+            msg.includes('load failed') ||
+            msg.includes('internet connection') ||
+            err.name === 'AbortError' ||
+            (err.name === 'TypeError' && (msg.includes('fetch') || msg.includes('network') || msg.includes('load failed')))
+        );
+    }
+
+    function createSecureAuthStorage() {
+        const nativeStore = (typeof window !== 'undefined' && window.SmartStockNativeKeychain) ? window.SmartStockNativeKeychain : null;
+        return {
+            getItem(key) {
+                if (nativeStore && typeof nativeStore.getItem === 'function') {
+                    try {
+                        return nativeStore.getItem(key);
+                    } catch (e) {
+                        return null;
+                    }
+                }
+                try {
+                    return localStorage.getItem(key);
+                } catch (e) {
+                    return null;
+                }
+            },
+            setItem(key, value) {
+                if (nativeStore && typeof nativeStore.setItem === 'function') {
+                    try {
+                        nativeStore.setItem(key, String(value));
+                        try { localStorage.removeItem(key); } catch (e) {}
+                    } catch (e) {}
+                    return;
+                }
+                try {
+                    localStorage.setItem(key, String(value));
+                } catch (e) {}
+            },
+            removeItem(key) {
+                if (nativeStore && typeof nativeStore.removeItem === 'function') {
+                    try {
+                        nativeStore.removeItem(key);
+                    } catch (e) {}
+                }
+                try {
+                    localStorage.removeItem(key);
+                } catch (e) {}
+            }
+        };
     }
 
     let supabase = null;
@@ -30,7 +98,8 @@
                         auth: {
                             persistSession: true,
                             autoRefreshToken: true,
-                            detectSessionInUrl: true
+                            detectSessionInUrl: !IS_MOBILE_STANDALONE,
+                            storage: createSecureAuthStorage()
                         }
                     });
                 } catch (e) {
@@ -486,10 +555,23 @@
                 this._assistantAbortController = null;
             }
 
+            if (this._realtimeChannel && supabase) {
+                try { supabase.removeChannel(this._realtimeChannel); } catch (e) {}
+                this._realtimeChannel = null;
+            }
+
+            // Clear native secure Keychain / SharedPreferences tokens
+            try {
+                if (typeof window !== 'undefined' && window.SmartStockNativeKeychain && typeof window.SmartStockNativeKeychain.clearAll === 'function') {
+                    window.SmartStockNativeKeychain.clearAll();
+                }
+            } catch (e) {}
+
             // Remove auth credentials and active session pointers
             localStorage.removeItem('smartstock_token');
             localStorage.removeItem('smartstock_session');
             localStorage.removeItem('smartstock_user');
+            localStorage.removeItem('smartstock_shop_id');
             localStorage.removeItem('smartstock_last_active_store');
             localStorage.removeItem('smartstock_ai_analysis_cache');
             localStorage.removeItem('smartstock_ai_assistant_thread');
@@ -499,8 +581,12 @@
             localStorage.removeItem('smartstock_purchase_orders');
             localStorage.removeItem('smartstock_accounts_registry');
             localStorage.removeItem('smartstock_stores_registry');
+            this._cachedProducts = null;
+            if (typeof window !== 'undefined') {
+                window.SmartStockCatalogCache = null;
+            }
 
-            // Scan and remove any user-scoped keys
+            // Scan and remove any user-scoped or Supabase auth keys
             try {
                 const preserve = new Set([
                     'smartstock_theme',
@@ -510,7 +596,7 @@
                 const keysToRemove = [];
                 for (let i = 0; i < localStorage.length; i++) {
                     const k = localStorage.key(i);
-                    if (k && k.startsWith('smartstock_') && !preserve.has(k)) {
+                    if (k && ((k.startsWith('smartstock_') && !preserve.has(k)) || k.startsWith('sb-'))) {
                         keysToRemove.push(k);
                     }
                 }
@@ -596,10 +682,74 @@
             if (user && user.email && user.email.toLowerCase() === 'owner@sharmakirana.in') {
                 return DEFAULT_SHOP_ID;
             }
-            if (!user) {
-                return DEFAULT_SHOP_ID; // Demo unauthenticated session
+            if (!user && !IS_MOBILE_STANDALONE) {
+                return DEFAULT_SHOP_ID; // Demo unauthenticated web preview only
             }
-            return this.config.shopId || null;
+            return (this.config.shopId && this.config.shopId.length === 36) ? this.config.shopId : null;
+        },
+
+        async resolveShopForUser(sb, sbUser, cleanEmail) {
+            let shopId = (cleanEmail === 'owner@sharmakirana.in') ? DEFAULT_SHOP_ID : null;
+            const meta = (sbUser && sbUser.user_metadata) || {};
+            let storeName = meta.store_name || meta.store || 'My Store';
+            let phone = meta.phone || '';
+            let manager = meta.full_name || meta.manager || 'Store Owner';
+
+            if (!sb || !sbUser) {
+                return { shopId, storeName, phone, manager };
+            }
+
+            try {
+                const { data: profileData } = await sb
+                    .from('profiles')
+                    .select('full_name, role')
+                    .eq('id', sbUser.id)
+                    .maybeSingle();
+                if (profileData && profileData.full_name) {
+                    manager = profileData.full_name;
+                }
+            } catch (e) {}
+
+            try {
+                const { data: memData } = await sb
+                    .from('shop_members')
+                    .select('shop_id, role, shops(*)')
+                    .eq('user_id', sbUser.id)
+                    .limit(1);
+                if (memData && memData[0] && memData[0].shop_id) {
+                    shopId = memData[0].shop_id;
+                    if (memData[0].shops && memData[0].shops.name) {
+                        storeName = memData[0].shops.name;
+                    }
+                    return { shopId, storeName, phone, manager };
+                }
+            } catch (e) {}
+
+            try {
+                const { data: ownedShops } = await sb
+                    .from('shops')
+                    .select('id, name')
+                    .eq('owner_id', sbUser.id)
+                    .limit(1);
+                if (ownedShops && ownedShops[0] && ownedShops[0].id) {
+                    shopId = ownedShops[0].id;
+                    storeName = ownedShops[0].name || storeName;
+                    try {
+                        await sb.from('shop_members').upsert({
+                            shop_id: shopId,
+                            user_id: sbUser.id,
+                            role: 'owner'
+                        }, { onConflict: 'shop_id,user_id' });
+                    } catch (e) {}
+                    return { shopId, storeName, phone, manager };
+                }
+            } catch (e) {}
+
+            if (cleanEmail === 'owner@sharmakirana.in') {
+                shopId = DEFAULT_SHOP_ID;
+                storeName = 'Sharma Kirana Store';
+            }
+            return { shopId, storeName, phone, manager };
         },
 
         mapSupabaseProduct(p) {
@@ -647,6 +797,10 @@
                         this.syncSalesFromBackend().then(() => this.bindLivePageData());
                         document.dispatchEvent(new CustomEvent('smartstock:cloud-sync', { detail: { table: 'sales', payload } }));
                     })
+                    .on('postgres_changes', { event: '*', schema: 'public', table: 'purchase_orders', filter: `shop_id=eq.${shopId}` }, (payload) => {
+                        this.syncPurchaseOrdersFromCloud().then(() => this.bindLivePageData());
+                        document.dispatchEvent(new CustomEvent('smartstock:cloud-sync', { detail: { table: 'purchase_orders', payload } }));
+                    })
                     .subscribe((status) => {
                         this._realtimeStatus = status;
                     });
@@ -655,14 +809,23 @@
             }
         },
 
-        // Authentication - Unified Supabase Auth & Multi-tenant Cloud Session
+        // Authentication - Strict Hosted Supabase Auth & Multi-tenant Cloud Session
         async signIn(email, password) {
             const cleanEmail = (email || '').trim().toLowerCase();
             if (!cleanEmail || !password) {
                 return { data: null, error: { message: 'Please provide both email and password.' } };
             }
 
-            // If switching to a different merchant account, purge previous tenant state
+            if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+                return { data: null, error: { message: 'No internet connection. Please connect to Wi-Fi or mobile data to sign in.', isNetworkError: true } };
+            }
+
+            const sb = this.client();
+            if (!sb) {
+                return { data: null, error: { message: 'Unable to reach SmartStock cloud authentication. Check your internet connection and try again.', isNetworkError: true } };
+            }
+
+            // If switching to a different merchant account, purge previous tenant state cleanly
             const currentEmail = (this.getCurrentUser()?.email || '').trim().toLowerCase();
             if (currentEmail && currentEmail !== cleanEmail) {
                 this.purgeAllTenantData();
@@ -670,125 +833,118 @@
 
             let sbUser = null;
             let sbSession = null;
-            let sbShopId = (cleanEmail === 'owner@sharmakirana.in') ? DEFAULT_SHOP_ID : null;
-            let sbStoreName = 'My Store';
-            let sbPhone = '';
-            let sbManager = 'Store Owner';
             let sbAuthError = null;
+            let sbNetworkFailure = false;
 
-            // 1. Authenticate against hosted Supabase Auth (with 4s resilient timeout)
-            const sb = this.client();
-            if (sb) {
-                try {
-                    const sbAuthPromise = sb.auth.signInWithPassword({ email: cleanEmail, password: password });
-                    const sbTimeout = new Promise((_, reject) => setTimeout(() => reject(new Error('Supabase auth timeout')), 4000));
-                    const sbAuth = await Promise.race([sbAuthPromise, sbTimeout]);
-                    if (!sbAuth.error && sbAuth.data && sbAuth.data.user) {
-                        sbUser = sbAuth.data.user;
-                        sbSession = sbAuth.data.session;
-                        const meta = sbUser.user_metadata || {};
-                        sbStoreName = meta.store_name || meta.store || 'My Store';
-                        sbPhone = meta.phone || '';
-                        sbManager = meta.manager || 'Store Owner';
-
-                        // Resolve Shop from shop_members (with 2.5s timeout)
-                        const memPromise = sb.from('shop_members').select('shop_id, role, shops(*)').eq('user_id', sbUser.id).limit(1);
-                        const memTimeout = new Promise(resolve => setTimeout(() => resolve({ data: null }), 2500));
-                        const { data: memData } = await Promise.race([memPromise, memTimeout]);
-                        if (memData && memData[0]) {
-                            sbShopId = memData[0].shop_id;
-                            if (memData[0].shops && memData[0].shops.name) {
-                                sbStoreName = memData[0].shops.name;
-                            }
-                        } else if (cleanEmail === 'owner@sharmakirana.in') {
-                            sbShopId = DEFAULT_SHOP_ID;
-                            sbStoreName = 'Sharma Kirana Store';
-                        }
-                    } else if (sbAuth.error) {
+            // 1. Authenticate directly against hosted Supabase Auth
+            try {
+                const sbAuthPromise = sb.auth.signInWithPassword({ email: cleanEmail, password: password });
+                const sbTimeout = new Promise((_, reject) => setTimeout(() => reject(new Error('Network timeout connecting to cloud auth')), 8000));
+                const sbAuth = await Promise.race([sbAuthPromise, sbTimeout]);
+                if (!sbAuth.error && sbAuth.data && sbAuth.data.user) {
+                    sbUser = sbAuth.data.user;
+                    sbSession = sbAuth.data.session;
+                } else if (sbAuth.error) {
+                    if (isLikelyNetworkError(sbAuth.error)) {
+                        sbNetworkFailure = true;
+                    } else {
                         sbAuthError = sbAuth.error.message;
                     }
-                } catch (sbErr) {
-                    console.warn('Supabase auth attempt note:', sbErr.message || sbErr);
+                }
+            } catch (sbErr) {
+                if (isLikelyNetworkError(sbErr)) {
+                    sbNetworkFailure = true;
+                } else {
+                    sbAuthError = sbErr.message || 'Authentication failed.';
                 }
             }
 
-            // 2. Also authenticate/sync with FastAPI backend
-            let backendSuccess = false;
+            // 2. Optional secondary backend sync ONLY if an explicit hosted API_BASE_URL is configured
             let backendUser = null;
-            let backendErrMsg = null;
-            try {
-                const controller = new AbortController();
-                const timeoutId = setTimeout(() => controller.abort(), 3500);
-                const resp = await fetch(`${API_BASE_URL}/api/v1/auth/login`, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ email: cleanEmail, password: password }),
-                    signal: controller.signal
-                });
-                clearTimeout(timeoutId);
-                if (resp.ok) {
-                    const data = await resp.json();
-                    backendSuccess = true;
-                    backendUser = data.user;
-                    if (data.token) {
-                        localStorage.setItem('smartstock_token', data.token);
+            if (API_BASE_URL) {
+                try {
+                    const controller = new AbortController();
+                    const timeoutId = setTimeout(() => controller.abort(), 3500);
+                    const resp = await fetch(`${API_BASE_URL}/api/v1/auth/login`, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ email: cleanEmail, password: password }),
+                        signal: controller.signal
+                    });
+                    clearTimeout(timeoutId);
+                    if (resp.ok) {
+                        const data = await resp.json();
+                        backendUser = data.user;
+                        if (data.token) {
+                            localStorage.setItem('smartstock_token', data.token);
+                        }
                     }
-                } else {
-                    const errData = await resp.json().catch(() => ({}));
-                    backendErrMsg = errData.detail || 'Invalid email or password.';
-                }
-            } catch (netErr) {}
+                } catch (netErr) {}
+            }
 
-            if (sbUser || backendSuccess) {
-                const finalStore = (backendUser && backendUser.store) || sbStoreName;
-                const finalPhone = (backendUser && backendUser.phone) || sbPhone;
-                const finalMgr = (backendUser && backendUser.manager) || sbManager;
+            if (sbUser) {
+                const resolved = await this.resolveShopForUser(sb, sbUser, cleanEmail);
+                const finalShopId = resolved.shopId;
+                if (!finalShopId) {
+                    await sb.auth.signOut().catch(() => {});
+                    return { data: null, error: { message: 'Authenticated account has no linked store workspace. Contact support or recreate store.' } };
+                }
+
                 const userObj = {
                     email: cleanEmail,
-                    store: finalStore,
-                    phone: finalPhone,
-                    manager: finalMgr,
-                    shop_id: sbShopId,
-                    user_id: sbUser ? sbUser.id : (backendUser ? backendUser.id : null)
+                    store: (backendUser && backendUser.store) || resolved.storeName,
+                    phone: (backendUser && backendUser.phone) || resolved.phone,
+                    manager: (backendUser && backendUser.manager) || resolved.manager,
+                    shop_id: finalShopId,
+                    user_id: sbUser.id
                 };
                 localStorage.setItem('smartstock_user', JSON.stringify(userObj));
-                localStorage.setItem('smartstock_shop_id', sbShopId);
+                localStorage.setItem('smartstock_shop_id', finalShopId);
+                if (sbSession && sbSession.access_token) {
+                    localStorage.setItem('smartstock_session', JSON.stringify({
+                        expires_at: sbSession.expires_at,
+                        token_type: sbSession.token_type || 'bearer'
+                    }));
+                }
                 this.saveStoreToRegistry(cleanEmail, userObj);
                 this.config.activeStoreName = userObj.store;
-                this.config.shopId = sbShopId;
+                this.config.shopId = finalShopId;
 
-                // Initialize realtime subscriptions
                 this.initRealtimeSync();
 
-                // Fetch fresh cloud records
-                await this.getProducts().catch(() => {});
-                await this.syncSalesFromBackend().catch(() => {});
+                await Promise.race([
+                    Promise.allSettled([
+                    this.getProducts(),
+                    this.syncSalesFromBackend(),
+                    this.syncPurchaseOrdersFromCloud(),
+                    this.syncSuppliersFromBackend()
+                    ]),
+                    new Promise(r => setTimeout(r, 3000))
+                ]);
 
-                return { data: { user: userObj }, error: null };
+                return { data: { user: userObj, session: sbSession }, error: null };
             }
 
-            // 3. Fallback to verified local accounts registry if offline
-            const accounts = this.getAccountsRegistry();
-            const account = accounts[cleanEmail];
-            if (account) {
-                if (account.passwordHash === this.simpleHash(password)) {
-                    const userObj = {
-                        email: cleanEmail,
-                        store: account.store || 'My Store',
-                        phone: account.phone || '',
-                        manager: account.manager || 'Store Owner',
-                        shop_id: DEFAULT_SHOP_ID
-                    };
-                    localStorage.setItem('smartstock_user', JSON.stringify(userObj));
-                    this.saveStoreToRegistry(cleanEmail, userObj);
-                    this.config.activeStoreName = userObj.store;
-                    return { data: { user: userObj }, error: null };
-                } else {
-                    return { data: null, error: { message: 'Incorrect password. Access denied.' } };
-                }
+            if (sbNetworkFailure) {
+                return {
+                    data: null,
+                    error: {
+                        message: 'Unable to reach SmartStock cloud authentication. Check your Wi-Fi or mobile data and try again.',
+                        isNetworkError: true
+                    }
+                };
             }
 
-            return { data: null, error: { message: sbAuthError || backendErrMsg || 'Invalid email or password.' } };
+            if (sbAuthError && sbAuthError.toLowerCase().includes('email not confirmed')) {
+                return {
+                    data: null,
+                    error: {
+                        message: 'Please confirm your email address via the verification link in your inbox before signing in.'
+                    }
+                };
+            }
+
+            return { data: null, error: { message: sbAuthError || 'Invalid email or password.' } };
         },
 
         async signUp(email, password, storeName, phone) {
@@ -801,90 +957,143 @@
             }
             const shopName = storeName && storeName.trim() ? storeName.trim() : 'My Store';
 
-            // 1. Sign up on hosted Supabase Auth (triggers auto-create of profiles, shops, and shop_members)
+            if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+                return { data: null, error: { message: 'No internet connection. Please connect to Wi-Fi or mobile data to create an account.', isNetworkError: true } };
+            }
+
             const sb = this.client();
-            let sbErr = null;
-            if (sb) {
-                try {
-                    const sbRes = await sb.auth.signUp({
-                        email: cleanEmail,
-                        password: password,
-                        options: {
-                            data: {
+            if (!sb) {
+                return { data: null, error: { message: 'Unable to reach SmartStock cloud server. Check your internet connection and try again.', isNetworkError: true } };
+            }
+
+            try {
+                const sbResPromise = sb.auth.signUp({
+                    email: cleanEmail,
+                    password: password,
+                    options: {
+                        data: {
+                            store_name: shopName,
+                            full_name: 'Store Owner',
+                            phone: phone || '',
+                            manager: 'Store Owner'
+                        }
+                    }
+                });
+                const sbTimeout = new Promise((_, reject) => setTimeout(() => reject(new Error('Network timeout connecting to cloud signup')), 8000));
+                const sbRes = await Promise.race([sbResPromise, sbTimeout]);
+
+                if (sbRes.error) {
+                    if (isLikelyNetworkError(sbRes.error)) {
+                        return { data: null, error: { message: 'Unable to reach SmartStock cloud server. Check your internet connection and try again.', isNetworkError: true } };
+                    }
+                    const msg = String(sbRes.error.message || '');
+                    const lowMsg = msg.toLowerCase();
+                    if (lowMsg.includes('already') || lowMsg.includes('registered') || lowMsg.includes('exists')) {
+                        return {
+                            data: null,
+                            error: {
+                                message: 'An account with this email already exists. Please sign in instead.',
+                                code: 'account_exists'
+                            }
+                        };
+                    }
+                    if (lowMsg.includes('rate limit')) {
+                        return {
+                            data: null,
+                            error: {
+                                message: 'Cloud email limit reached. Wait a minute or turn off "Confirm email" in Supabase Auth settings for instant signups.',
+                                code: 'rate_limit'
+                            }
+                        };
+                    }
+                    return { data: null, error: { message: msg || 'Registration failed.' } };
+                }
+
+                // Supabase obfuscation guard: when email confirmation is ON, duplicate emails return user with identities=[]
+                const userObj = sbRes.data && sbRes.data.user;
+                if (userObj && Array.isArray(userObj.identities) && userObj.identities.length === 0) {
+                    return {
+                        data: null,
+                        error: {
+                            message: 'An account with this email already exists. Please sign in instead.',
+                            code: 'account_exists'
+                        }
+                    };
+                }
+
+                // If email verification is required by Supabase (no active session yet)
+                if (userObj && !(sbRes.data && sbRes.data.session)) {
+                    return {
+                        data: null,
+                        error: {
+                            message: 'Account created! Please check your email and click the verification link, then sign in.',
+                            code: 'email_confirmation_required'
+                        }
+                    };
+                }
+
+                // Optional backend mirror only AFTER a verified cloud session is issued
+                if (API_BASE_URL) {
+                    try {
+                        const resp = await fetch(`${API_BASE_URL}/api/v1/auth/register`, {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({
+                                email: cleanEmail,
+                                password: password,
                                 store_name: shopName,
                                 phone: phone || '',
                                 manager: 'Store Owner'
-                            }
+                            })
+                        });
+                        if (resp.ok) {
+                            const data = await resp.json();
+                            if (data && data.token) localStorage.setItem('smartstock_token', data.token);
                         }
-                    });
-                    if (sbRes.error) {
-                        sbErr = sbRes.error.message;
-                    }
-                } catch (e) {
-                    console.warn('Supabase signup notice:', e);
+                    } catch (e) {}
                 }
-            }
 
-            // 2. Mirror account to FastAPI backend
-            try {
-                const resp = await fetch(`${API_BASE_URL}/api/v1/auth/register`, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({
-                        email: cleanEmail,
-                        password: password,
-                        store_name: shopName,
-                        phone: phone || '',
-                        manager: 'Store Owner'
-                    })
-                });
-                if (resp.ok) {
-                    const data = await resp.json();
-                    if (data && data.token) {
-                        localStorage.setItem('smartstock_token', data.token);
-                    }
-                } else {
-                    const errData = await resp.json().catch(() => ({}));
-                    if (resp.status === 400 && errData.detail && errData.detail.toLowerCase().includes('already registered')) {
-                        return { data: null, error: { message: errData.detail } };
+                // Auto-signed-in session returned directly
+                if (sbRes.data && sbRes.data.session && userObj) {
+                    const resolved = await this.resolveShopForUser(sb, userObj, cleanEmail);
+                    const finalShopId = resolved.shopId;
+                    if (finalShopId) {
+                        const sessionUser = {
+                            email: cleanEmail,
+                            store: resolved.storeName || shopName,
+                            phone: phone || '',
+                            manager: resolved.manager || 'Store Owner',
+                            shop_id: finalShopId,
+                            user_id: userObj.id
+                        };
+                        localStorage.setItem('smartstock_user', JSON.stringify(sessionUser));
+                        localStorage.setItem('smartstock_shop_id', finalShopId);
+                        this.saveStoreToRegistry(cleanEmail, sessionUser);
+                        this.config.activeStoreName = sessionUser.store;
+                        this.config.shopId = finalShopId;
+                        this.initRealtimeSync();
+                        return { data: { user: sessionUser, session: sbRes.data.session }, error: null };
                     }
                 }
-            } catch (e) {}
 
-            // Save in offline registry
-            const accounts = this.getAccountsRegistry();
-            accounts[cleanEmail] = {
-                email: cleanEmail,
-                passwordHash: this.simpleHash(password),
-                store: shopName,
-                phone: phone || '',
-                manager: 'Store Owner'
-            };
-            this.saveAccountsRegistry(accounts);
-
-            // Complete login to establish session and load fresh namespace
-            const signInRes = await this.signIn(cleanEmail, password);
-            if (signInRes.data) {
-                return signInRes;
+                return await this.signIn(cleanEmail, password);
+            } catch (err) {
+                if (isLikelyNetworkError(err)) {
+                    return { data: null, error: { message: 'Unable to reach SmartStock cloud server. Check your internet connection and try again.', isNetworkError: true } };
+                }
+                return { data: null, error: { message: err.message || 'Registration failed.' } };
             }
-
-            if (sbErr) {
-                return { data: null, error: { message: sbErr } };
-            }
-
-            return signInRes;
         },
 
         async signOut() {
-            // Revoke Supabase Auth session
+            this._signingOut = true;
             const sb = this.client();
             if (sb) {
                 try { await sb.auth.signOut(); } catch (e) {}
             }
 
-            // Revoke backend session
             const token = this.getAuthToken();
-            if (token) {
+            if (token && API_BASE_URL) {
                 try {
                     const ctrl = new AbortController();
                     const timer = setTimeout(() => ctrl.abort(), 1500);
@@ -898,6 +1107,7 @@
                 } catch (e) {}
             }
             this.purgeAllTenantData();
+            await new Promise((r) => setTimeout(r, 35));
             window.location.href = '01_signin.html';
         },
 
@@ -907,43 +1117,53 @@
             const shopId = this.getActiveShopId();
 
             if (sb && shopId) {
-                try {
-                    const sbPromise = sb.from('products').select('*').eq('shop_id', shopId).order('created_at', { ascending: false });
-                    const sbTimeout = new Promise((_, reject) => setTimeout(() => reject(new Error('Supabase products timeout')), 3000));
-                    const { data, error } = await Promise.race([sbPromise, sbTimeout]);
-                    if (!error && Array.isArray(data) && data.length > 0) {
-                        const mapped = data.map(p => this.mapSupabaseProduct(p));
-                        this.saveProducts(mapped);
-                        return mapped;
+                for (let attempt = 0; attempt < 2; attempt++) {
+                    try {
+                        const sbPromise = sb.from('products').select('*').eq('shop_id', shopId).order('created_at', { ascending: false });
+                        const sbTimeout = new Promise((_, reject) => setTimeout(() => reject(new Error('Supabase products timeout')), 5000));
+                        const { data, error } = await Promise.race([sbPromise, sbTimeout]);
+                        if (!error && Array.isArray(data)) {
+                            const mapped = data.map(p => this.mapSupabaseProduct(p));
+                            this.saveProducts(mapped);
+                            return mapped;
+                        }
+                        if (error && !isLikelyNetworkError(error)) {
+                            console.warn('Supabase products query error:', error.message || error);
+                            break;
+                        }
+                    } catch (sbErr) {
+                        if (attempt === 0) {
+                            await new Promise(r => setTimeout(r, 500));
+                            continue;
+                        }
+                        console.warn('Supabase products fetch failed; falling back to cache:', sbErr.message || sbErr);
                     }
-                } catch (sbErr) {
-                    console.warn('Supabase products fetch failed; trying backend/cache:', sbErr.message || sbErr);
                 }
             }
 
-            // Fallback to backend API
-            const token = this.getAuthToken();
-            if (token) {
-                try {
-                    const resp = await fetch(`${API_BASE_URL}/api/v1/user/products`, {
-                        headers: this.getAuthHeaders()
-                    });
-                    if (resp.ok) {
-                        const prods = await resp.json();
-                        if (Array.isArray(prods)) {
-                            this.saveProducts(prods);
-                            return prods;
+            if (API_BASE_URL) {
+                const token = this.getAuthToken();
+                if (token) {
+                    try {
+                        const resp = await fetch(`${API_BASE_URL}/api/v1/user/products`, {
+                            headers: this.getAuthHeaders()
+                        });
+                        if (resp.ok) {
+                            const prods = await resp.json();
+                            if (Array.isArray(prods)) {
+                                this.saveProducts(prods);
+                                return prods;
+                            }
                         }
-                    }
-                } catch (netErr) {}
+                    } catch (netErr) {}
+                }
             }
 
-            // Return local cache only if network and database were unreachable
             const key = this.getUserKey('smartstock_local_products');
             const local = localStorage.getItem(key);
             if (local !== null) {
                 try {
-                    return JSON.parse(local);
+                    return JSON.parse(local) || [];
                 } catch (e) {
                     return [];
                 }
@@ -1033,6 +1253,9 @@
                 let lastError = null;
 
                 // 1. Commit to hosted Supabase Cloud FIRST
+                if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+                    throw new Error('Internet connection required to add products to cloud inventory.');
+                }
                 if (sb && shopId) {
                     try {
                         const payload = {
@@ -1068,17 +1291,21 @@
                             });
                         } else if (sbErr) {
                             console.error('Supabase product save error:', sbErr);
-                            lastError = sbErr.message || JSON.stringify(sbErr);
+                            lastError = isLikelyNetworkError(sbErr)
+                                ? 'Internet connection unavailable. Product was not saved.'
+                                : (sbErr.message || JSON.stringify(sbErr));
                         }
                     } catch (e) {
                         console.warn('Supabase product save notice:', e);
-                        lastError = e.message;
+                        lastError = isLikelyNetworkError(e)
+                            ? 'Internet connection unavailable. Product was not saved.'
+                            : e.message;
                     }
                 }
 
-                // 2. Sync to backend API
+                // 2. Optional secondary sync if hosted API_BASE_URL is configured
                 const token = this.getAuthToken();
-                if (token) {
+                if (token && API_BASE_URL) {
                     try {
                         const resp = await fetch(`${API_BASE_URL}/api/v1/user/products`, {
                             method: 'POST',
@@ -1214,50 +1441,100 @@
                     let serverSaleId = options.id || ('sale-' + Date.now());
 
                     // 1. Commit sale and stock deduction to Supabase Cloud
+                    let cloudSaleSaved = false;
+                    let saleCloudErr = null;
+                    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+                        this.showToast('Internet connection required to complete sale and sync inventory.', 'error');
+                        return null;
+                    }
                     if (sb && shopId) {
                         try {
-                            const { data: txData } = await sb.from('sales_transactions').insert({
-                                shop_id: shopId,
-                                receipt_number: 'RCP-' + Date.now(),
-                                customer_name: options.customer_name || 'Retail Customer',
-                                total_amount: saleAmt,
-                                payment_method: options.payment_method || 'Cash',
-                                sales_channel: options.sales_channel || 'POS',
-                                idempotency_key: idempotencyKey,
-                                created_at: ts
-                            }).select().single();
+                            const isProdUuid = (typeof prod.id === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(prod.id));
+                            let resolvedProdUuid = isProdUuid ? prod.id : null;
+                            if (!resolvedProdUuid && prod.sku) {
+                                const { data: prodRow } = await sb.from('products').select('id').eq('shop_id', shopId).eq('sku', prod.sku).maybeSingle();
+                                if (prodRow && prodRow.id) resolvedProdUuid = prodRow.id;
+                            }
 
-                            if (txData) {
-                                serverSaleId = txData.id;
-                                await sb.from('sales_items').insert({
-                                    transaction_id: txData.id,
-                                    product_id: (prod.id && prod.id.length === 36) ? prod.id : null,
-                                    quantity: qtySold,
-                                    unit_price: unitPrice,
-                                    subtotal: saleAmt
-                                });
+                            const { data: existingTx } = await sb
+                                .from('sales_transactions')
+                                .select('id')
+                                .eq('shop_id', shopId)
+                                .eq('idempotency_key', idempotencyKey)
+                                .maybeSingle();
 
-                                const isProdUuid = (typeof prod.id === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(prod.id));
-                                const prodFilter = isProdUuid ? `id.eq.${prod.id},sku.eq.${prod.sku}` : `sku.eq.${prod.sku}`;
-                                await sb.from('products').update({ stock_on_hand: newStock, status }).eq('shop_id', shopId).or(prodFilter);
-                                await sb.from('stock_movements').insert({
+                            if (existingTx && existingTx.id) {
+                                serverSaleId = existingTx.id;
+                                cloudSaleSaved = true;
+                            } else {
+                                const { data: txData, error: txErr } = await sb.from('sales_transactions').insert({
                                     shop_id: shopId,
-                                    product_id: (prod.id && prod.id.length === 36) ? prod.id : null,
-                                    movement_type: 'SALE',
-                                    quantity: -qtySold,
-                                    previous_stock: currentStock,
-                                    new_stock: newStock,
-                                    reference_id: txData.id,
-                                    notes: 'Point of sale transaction'
-                                });
+                                    receipt_number: 'RCP-' + Date.now() + '-' + Math.floor(Math.random() * 1000),
+                                    customer_name: options.customer_name || 'Retail Customer',
+                                    total_amount: saleAmt,
+                                    payment_method: options.payment_method || 'Cash',
+                                    sales_channel: options.sales_channel || 'POS',
+                                    idempotency_key: idempotencyKey,
+                                    created_at: ts
+                                }).select().single();
+
+                                if (txErr) {
+                                    saleCloudErr = txErr.message || 'Cloud sale write rejected.';
+                                } else if (txData) {
+                                    serverSaleId = txData.id;
+                                    let itemErrMsg = null;
+                                    if (resolvedProdUuid) {
+                                        const { error: itemErr } = await sb.from('sales_items').insert({
+                                            transaction_id: txData.id,
+                                            product_id: resolvedProdUuid,
+                                            quantity: qtySold,
+                                            unit_price: unitPrice,
+                                            subtotal: saleAmt
+                                        });
+                                        if (itemErr) {
+                                            itemErrMsg = itemErr.message || 'Failed saving line item.';
+                                        }
+                                    }
+
+                                    let prodUpdQ = sb.from('products')
+                                        .update({ stock_on_hand: newStock, status, updated_at: new Date().toISOString() })
+                                        .eq('shop_id', shopId);
+                                    prodUpdQ = resolvedProdUuid ? prodUpdQ.eq('id', resolvedProdUuid) : prodUpdQ.eq('sku', prod.sku);
+                                    const { error: updErr } = await prodUpdQ;
+                                    if (itemErrMsg) {
+                                        saleCloudErr = itemErrMsg;
+                                    } else if (updErr) {
+                                        saleCloudErr = updErr.message || 'Failed updating cloud stock.';
+                                    } else {
+                                        cloudSaleSaved = true;
+                                    }
+
+                                    if (resolvedProdUuid && cloudSaleSaved) {
+                                        try {
+                                            const { error: mvErr } = await sb.from('stock_movements').insert({
+                                                shop_id: shopId,
+                                                product_id: resolvedProdUuid,
+                                                movement_type: 'SALE',
+                                                quantity: -qtySold,
+                                                previous_stock: currentStock,
+                                                new_stock: newStock,
+                                                reference_id: txData.id,
+                                                notes: 'Point of sale transaction'
+                                            });
+                                            if (mvErr) console.warn('stock_movements insert notice:', mvErr.message);
+                                        } catch (mvEx) {}
+                                    }
+                                }
                             }
                         } catch (e) {
-                            console.warn('Supabase sale commit notice:', e);
+                            saleCloudErr = isLikelyNetworkError(e)
+                                ? 'Connection interrupted. Sale was not recorded to cloud.'
+                                : (e.message || 'Cloud sale error.');
                         }
                     }
 
-                    // 2. Commit to backend API
-                    if (token) {
+                    // 2. Optional secondary sync if hosted API_BASE_URL is configured
+                    if (token && API_BASE_URL) {
                         try {
                             const resp = await fetch(`${API_BASE_URL}/api/v1/user/sales`, {
                                 method: 'POST',
@@ -1276,8 +1553,14 @@
                             if (resp.ok) {
                                 const sData = await resp.json();
                                 if (sData.sale_id) serverSaleId = sData.sale_id;
+                                cloudSaleSaved = true;
                             }
                         } catch (e) {}
+                    }
+
+                    if (!cloudSaleSaved) {
+                        this.showToast(saleCloudErr || 'Unable to record sale in cloud database. Check your internet connection.', 'error');
+                        return null;
                     }
 
                     prod.stock_on_hand = newStock;
@@ -1316,34 +1599,60 @@
                         document.dispatchEvent(new CustomEvent('smartstock:catalog-updated', { detail: { products, product: prod } }));
                     }
 
-                    this.showToast(`Sold ${qtySold}x ${prod.name} (+${this.formatINR(saleAmt)}). Revenue: ${this.formatINR(newRev)}`, 'success');
+                    this.showToast(`Sale completed: ${qtySold}x ${prod.name} (${this.formatINR(saleAmt)})`, 'success');
                 } else {
                     // Stock Inward / Adjustment
+                    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+                        this.showToast('Internet connection required to adjust cloud stock.', 'error');
+                        return null;
+                    }
+                    let adjSaved = false;
+                    let adjErrMsg = null;
                     if (sb && shopId) {
                         try {
                             const isProdUuid = (typeof prod.id === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(prod.id));
-                            const prodFilter = isProdUuid ? `id.eq.${prod.id},sku.eq.${prod.sku}` : `sku.eq.${prod.sku}`;
-                            await sb.from('products').update({ stock_on_hand: newStock, status }).eq('shop_id', shopId).or(prodFilter);
-                            await sb.from('stock_movements').insert({
-                                shop_id: shopId,
-                                product_id: (prod.id && prod.id.length === 36) ? prod.id : null,
-                                movement_type: 'ADJUSTMENT',
-                                quantity: delta,
-                                previous_stock: currentStock,
-                                new_stock: newStock,
-                                notes: 'Stock inward adjustment'
-                            });
-                        } catch (e) {}
+                            let adjQ = sb.from('products')
+                                .update({ stock_on_hand: newStock, status, updated_at: new Date().toISOString() })
+                                .eq('shop_id', shopId);
+                            adjQ = isProdUuid ? adjQ.eq('id', prod.id) : adjQ.eq('sku', prod.sku);
+                            const { error: updErr } = await adjQ;
+                            if (updErr) {
+                                adjErrMsg = updErr.message;
+                            } else {
+                                adjSaved = true;
+                                if (isProdUuid) {
+                                    try {
+                                        const { error: mvErr } = await sb.from('stock_movements').insert({
+                                            shop_id: shopId,
+                                            product_id: prod.id,
+                                            movement_type: 'ADJUSTMENT',
+                                            quantity: delta,
+                                            previous_stock: currentStock,
+                                            new_stock: newStock,
+                                            notes: 'Stock inward adjustment'
+                                        });
+                                        if (mvErr) console.warn('stock_movements adj notice:', mvErr.message);
+                                    } catch (mvEx) {}
+                                }
+                            }
+                        } catch (e) {
+                            adjErrMsg = isLikelyNetworkError(e) ? 'Network error updating stock.' : e.message;
+                        }
                     }
 
-                    if (token && delta !== 0) {
+                    if (token && delta !== 0 && API_BASE_URL) {
                         try {
-                            await fetch(`${API_BASE_URL}/api/v1/user/products/${encodeURIComponent(prod.id)}`, {
+                            const resp = await fetch(`${API_BASE_URL}/api/v1/user/products/${encodeURIComponent(prod.id)}`, {
                                 method: 'PUT',
                                 headers: this.getAuthHeaders({ 'Content-Type': 'application/json' }),
                                 body: JSON.stringify({ stock_on_hand: newStock })
                             });
+                            if (resp.ok) adjSaved = true;
                         } catch (e) {}
+                    }
+                    if (!adjSaved) {
+                        this.showToast(adjErrMsg || 'Unable to update stock in cloud database.', 'error');
+                        return null;
                     }
                     prod.stock_on_hand = newStock;
                     prod.reorder_point = finalRop;
@@ -1358,41 +1667,61 @@
         },
 
         async deleteProduct(productId) {
-            let ok = true;
-            try {
-                ok = confirm('Remove this product from active inventory?');
-            } catch (e) {
-                ok = true;
-            }
-            if (!ok) return;
-
-            const sb = this.client();
-            const shopId = this.getActiveShopId();
-            if (sb && shopId) {
+            return serializeMutation(async () => {
+                let ok = true;
                 try {
-                    const isPidUuid = (typeof productId === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(productId));
-                    const delFilter = isPidUuid ? `id.eq.${productId},sku.eq.${productId}` : `sku.eq.${productId}`;
-                    await sb.from('products').delete().eq('shop_id', shopId).or(delFilter);
+                    ok = confirm('Remove this product from active inventory?');
                 } catch (e) {
-                    console.warn('Supabase product delete notice:', e);
+                    ok = true;
                 }
-            }
+                if (!ok) return;
 
-            const token = this.getAuthToken();
-            if (token) {
-                try {
-                    await fetch(`${API_BASE_URL}/api/v1/user/products/${encodeURIComponent(productId)}`, {
-                        method: 'DELETE',
-                        headers: this.getAuthHeaders()
-                    });
-                } catch (e) {}
-            }
+                if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+                    this.showToast('Internet connection required to delete cloud products.', 'error');
+                    return;
+                }
 
-            // Purge immediately from local storage cache so it NEVER resurrects
-            const local = (await this.getProducts()).filter(p => p.id !== productId && String(p.id) !== String(productId) && p.sku !== productId);
-            this.saveProducts(local);
-            this.showToast('Product permanently deleted from cloud inventory.', 'info');
-            await this.bindLivePageData();
+                const sb = this.client();
+                const shopId = this.getActiveShopId();
+                let deletedInCloud = false;
+                let deleteErr = null;
+                if (sb && shopId) {
+                    try {
+                        const isPidUuid = (typeof productId === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(productId));
+                        let delQ = sb.from('products').delete().eq('shop_id', shopId);
+                        delQ = isPidUuid ? delQ.eq('id', productId) : delQ.eq('sku', productId);
+                        const { error: sbDelErr } = await delQ;
+                        if (sbDelErr) {
+                            deleteErr = sbDelErr.message;
+                        } else {
+                            deletedInCloud = true;
+                        }
+                    } catch (e) {
+                        deleteErr = isLikelyNetworkError(e) ? 'Network error deleting product.' : e.message;
+                    }
+                }
+
+                const token = this.getAuthToken();
+                if (token && API_BASE_URL) {
+                    try {
+                        const resp = await fetch(`${API_BASE_URL}/api/v1/user/products/${encodeURIComponent(productId)}`, {
+                            method: 'DELETE',
+                            headers: this.getAuthHeaders()
+                        });
+                        if (resp.ok) deletedInCloud = true;
+                    } catch (e) {}
+                }
+
+                if (!deletedInCloud) {
+                    this.showToast(deleteErr || 'Failed to delete product from cloud database.', 'error');
+                    return;
+                }
+
+                const local = (await this.getProducts()).filter(p => p.id !== productId && String(p.id) !== String(productId) && p.sku !== productId);
+                this.saveProducts(local);
+                this.showToast('Product permanently deleted from cloud inventory.', 'info');
+                await this.bindLivePageData();
+            });
         },
 
         getSales() {
@@ -1429,7 +1758,28 @@
 
             if (sb && shopId) {
                 try {
-                    const { data, error } = await sb.from('sales_transactions').select('*, sales_items(*)').eq('shop_id', shopId).order('created_at', { ascending: false });
+                    let allTx = [];
+                    let pageOffset = 0;
+                    const pageSize = 400;
+                    let fetchError = null;
+                    while (true) {
+                        const { data: pageRows, error: pageErr } = await sb
+                            .from('sales_transactions')
+                            .select('*, sales_items(*)')
+                            .eq('shop_id', shopId)
+                            .order('created_at', { ascending: false })
+                            .range(pageOffset, pageOffset + pageSize - 1);
+                        if (pageErr) {
+                            fetchError = pageErr;
+                            break;
+                        }
+                        if (!Array.isArray(pageRows) || pageRows.length === 0) break;
+                        allTx = allTx.concat(pageRows);
+                        if (pageRows.length < pageSize) break;
+                        pageOffset += pageSize;
+                    }
+                    const data = (fetchError && allTx.length === 0) ? null : allTx;
+                    const error = (fetchError && allTx.length === 0) ? fetchError : null;
                     if (!error && Array.isArray(data)) {
                         const normalized = [];
                         data.forEach(tx => {
@@ -1688,21 +2038,51 @@
         // SUPPLIERS DIRECTORY & MANAGEMENT
         // -------------------------------------------------------------
         async syncSuppliersFromBackend() {
-            const token = this.getAuthToken();
-            if (!token) return this.getSuppliers();
-            try {
-                const resp = await fetch(`${API_BASE_URL}/api/v1/user/suppliers`, {
-                    headers: this.getAuthHeaders()
-                });
-                if (resp.ok) {
-                    const serverSuppliers = await resp.json();
-                    if (Array.isArray(serverSuppliers)) {
-                        this.saveSuppliers(serverSuppliers);
-                        return serverSuppliers;
+            const sb = this.client();
+            const shopId = this.getActiveShopId();
+            if (sb && shopId) {
+                try {
+                    const { data, error } = await sb
+                        .from('suppliers')
+                        .select('*')
+                        .eq('shop_id', shopId)
+                        .order('created_at', { ascending: false });
+                    if (!error && Array.isArray(data)) {
+                        const mapped = data.map(s => ({
+                            id: s.id,
+                            name: s.name || '',
+                            category: s.contact_name || 'General Wholesale',
+                            phone: s.phone || '',
+                            email: s.email || '',
+                            hub: 'Wholesale Hub',
+                            lead_time_days: Number(s.lead_time_days) || 3,
+                            is_verified: true
+                        }));
+                        this.saveSuppliers(mapped);
+                        return mapped;
                     }
+                } catch (e) {
+                    console.warn('Supabase suppliers sync notice:', e);
                 }
-            } catch (e) {
-                console.warn('Backend suppliers sync unavailable:', e);
+            }
+
+            if (API_BASE_URL) {
+                const token = this.getAuthToken();
+                if (!token) return this.getSuppliers();
+                try {
+                    const resp = await fetch(`${API_BASE_URL}/api/v1/user/suppliers`, {
+                        headers: this.getAuthHeaders()
+                    });
+                    if (resp.ok) {
+                        const serverSuppliers = await resp.json();
+                        if (Array.isArray(serverSuppliers)) {
+                            this.saveSuppliers(serverSuppliers);
+                            return serverSuppliers;
+                        }
+                    }
+                } catch (e) {
+                    console.warn('Backend suppliers sync unavailable:', e);
+                }
             }
             return this.getSuppliers();
         },
@@ -1841,6 +2221,10 @@
         },
 
         async addSupplier(suppData) {
+            if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+                this.showToast('Internet connection required to add suppliers to cloud.', 'error');
+                return null;
+            }
             const key = this.getUserKey('smartstock_suppliers');
             let customSuppliers = [];
             try { customSuppliers = JSON.parse(localStorage.getItem(key) || '[]'); } catch(e){}
@@ -1855,8 +2239,29 @@
                 is_verified: true
             };
 
+            const sb = this.client();
+            const shopId = this.getActiveShopId();
+            let saved = false;
+            if (sb && shopId) {
+                try {
+                    const { data: sbSupp, error: sbErr } = await sb.from('suppliers').insert({
+                        shop_id: shopId,
+                        name: newSupp.name,
+                        contact_name: newSupp.category,
+                        email: newSupp.email,
+                        phone: newSupp.phone,
+                        lead_time_days: newSupp.lead_time_days,
+                        status: 'active'
+                    }).select().single();
+                    if (!sbErr && sbSupp) {
+                        newSupp.id = sbSupp.id;
+                        saved = true;
+                    }
+                } catch (e) {}
+            }
+
             const token = this.getAuthToken();
-            if (token) {
+            if (token && API_BASE_URL) {
                 try {
                     const resp = await fetch(`${API_BASE_URL}/api/v1/user/suppliers`, {
                         method: 'POST',
@@ -1864,12 +2269,18 @@
                         body: JSON.stringify(newSupp)
                     });
                     if (resp.ok) {
-                        const saved = await resp.json();
-                        if (saved && saved.id) newSupp.id = saved.id;
+                        const srv = await resp.json();
+                        if (srv && srv.id) newSupp.id = srv.id;
+                        saved = true;
                     }
                 } catch (e) {
                     console.warn('Backend add supplier error:', e);
                 }
+            }
+
+            if (!saved) {
+                this.showToast('Unable to save supplier to cloud database.', 'error');
+                return null;
             }
 
             customSuppliers = customSuppliers.filter(s => s.id !== newSupp.id && s.name.toLowerCase() !== newSupp.name.toLowerCase());
@@ -1879,14 +2290,44 @@
         },
 
         async deleteSupplier(supplierId) {
-            const token = this.getAuthToken();
-            if (token) {
+            if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+                this.showToast('Internet connection required to delete suppliers.', 'error');
+                return false;
+            }
+            const sb = this.client();
+            const shopId = this.getActiveShopId();
+            let deleted = false;
+            const isUuidSupp = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(supplierId));
+            let cloudDeleteFailed = false;
+            if (sb && shopId && isUuidSupp) {
                 try {
-                    await fetch(`${API_BASE_URL}/api/v1/user/suppliers/${encodeURIComponent(supplierId)}`, {
+                    const { error } = await sb.from('suppliers').delete().eq('shop_id', shopId).eq('id', supplierId);
+                    if (!error) {
+                        deleted = true;
+                    } else {
+                        cloudDeleteFailed = true;
+                        this.showToast(error.message || 'Failed deleting supplier from cloud.', 'error');
+                    }
+                } catch (e) {
+                    cloudDeleteFailed = true;
+                }
+            }
+            const token = this.getAuthToken();
+            if (token && API_BASE_URL) {
+                try {
+                    const resp = await fetch(`${API_BASE_URL}/api/v1/user/suppliers/${encodeURIComponent(supplierId)}`, {
                         method: 'DELETE',
                         headers: this.getAuthHeaders()
                     });
+                    if (resp.ok) deleted = true;
                 } catch (e) {}
+            }
+            if (!isUuidSupp) {
+                // Local derived supplier entries (no cloud row) can be dismissed locally
+                deleted = true;
+            }
+            if (!deleted || cloudDeleteFailed) {
+                return false;
             }
             const current = this.getSuppliers().filter(s => String(s.id) !== String(supplierId));
             this.saveSuppliers(current);
@@ -2476,61 +2917,110 @@
         },
 
         async saveEditProduct() {
-            const id = document.getElementById('edit-prod-id')?.value;
-            const name = document.getElementById('edit-item-name')?.value.trim();
-            const rawPrice = parseFloat(document.getElementById('edit-item-price')?.value);
-            const price = (!isNaN(rawPrice) && rawPrice >= 0) ? rawPrice : 0;
-            const rawCost = parseFloat(document.getElementById('edit-item-cost')?.value);
-            const cost = (!isNaN(rawCost) && rawCost >= 0) ? rawCost : Math.round(price * 0.85);
-            const rawStock = parseInt(document.getElementById('edit-item-stock')?.value, 10);
-            const stock = (!isNaN(rawStock) && rawStock >= 0) ? rawStock : 0;
-            const rawRop = parseInt(document.getElementById('edit-item-reorder')?.value, 10);
-            const reorder = (!isNaN(rawRop) && rawRop >= 0) ? rawRop : 10;
-            const category = document.getElementById('edit-item-category')?.value || 'Groceries & Household';
+            return serializeMutation(async () => {
+                const id = document.getElementById('edit-prod-id')?.value;
+                const name = document.getElementById('edit-item-name')?.value.trim();
+                const rawPrice = parseFloat(document.getElementById('edit-item-price')?.value);
+                const price = (!isNaN(rawPrice) && rawPrice >= 0) ? rawPrice : 0;
+                const rawCost = parseFloat(document.getElementById('edit-item-cost')?.value);
+                const cost = (!isNaN(rawCost) && rawCost >= 0) ? rawCost : Math.round(price * 0.85);
+                const rawStock = parseInt(document.getElementById('edit-item-stock')?.value, 10);
+                const stock = (!isNaN(rawStock) && rawStock >= 0) ? rawStock : 0;
+                const rawRop = parseInt(document.getElementById('edit-item-reorder')?.value, 10);
+                const reorder = (!isNaN(rawRop) && rawRop >= 0) ? rawRop : 10;
+                const category = document.getElementById('edit-item-category')?.value || 'Groceries & Household';
 
-            const products = await this.getProducts();
-            const prod = products.find(p => String(p.id) === String(id));
-            if (prod) {
-                const updatedPayload = {
-                    name: name || prod.name,
-                    unit_price: price,
-                    unit_cost: cost,
-                    stock_on_hand: stock,
-                    reorder_point: reorder,
-                    category_name: category
-                };
-
-                const token = this.getAuthToken();
-                if (token) {
-                    try {
-                        const resp = await fetch(`${API_BASE_URL}/api/v1/user/products/${encodeURIComponent(id)}`, {
-                            method: 'PUT',
-                            headers: this.getAuthHeaders({ 'Content-Type': 'application/json' }),
-                            body: JSON.stringify(updatedPayload)
-                        });
-                        if (!resp.ok && resp.status !== 404) {
-                            const err = await resp.json().catch(() => ({}));
-                            this.showToast(err.detail || 'Could not update product on server', 'error');
-                            return;
-                        }
-                    } catch (e) {
-                        console.warn('Backend update unavailable; saving locally:', e);
+                const products = await this.getProducts();
+                const prod = products.find(p => String(p.id) === String(id));
+                if (prod) {
+                    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+                        this.showToast('Internet connection required to save product changes.', 'error');
+                        return;
                     }
+
+                    const newStatus = stock <= 0 ? 'out_of_stock' : (stock <= reorder ? 'low_stock' : 'active');
+                    const updatedPayload = {
+                        name: name || prod.name,
+                        unit_price: price,
+                        unit_cost: cost,
+                        stock_on_hand: stock,
+                        reorder_point: reorder,
+                        category_name: category
+                    };
+
+                    let updatedInCloud = false;
+                    let cloudErrMsg = null;
+
+                    // 1. Update directly in hosted Supabase Cloud
+                    const sb = this.client();
+                    const shopId = this.getActiveShopId();
+                    if (sb && shopId) {
+                        try {
+                            const isProdUuid = (typeof prod.id === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(prod.id));
+                            let sbUpdQ = sb
+                                .from('products')
+                                .update({
+                                    name: updatedPayload.name,
+                                    unit_price: updatedPayload.unit_price,
+                                    unit_cost: updatedPayload.unit_cost,
+                                    stock_on_hand: updatedPayload.stock_on_hand,
+                                    reorder_point: updatedPayload.reorder_point,
+                                    category_name: updatedPayload.category_name,
+                                    status: newStatus,
+                                    updated_at: new Date().toISOString()
+                                })
+                                .eq('shop_id', shopId);
+                            sbUpdQ = isProdUuid ? sbUpdQ.eq('id', prod.id) : sbUpdQ.eq('sku', prod.sku);
+                            const { error: sbUpdErr } = await sbUpdQ;
+                            if (sbUpdErr) {
+                                cloudErrMsg = isLikelyNetworkError(sbUpdErr) ? 'Network error updating product.' : sbUpdErr.message;
+                            } else {
+                                updatedInCloud = true;
+                            }
+                        } catch (e) {
+                            cloudErrMsg = isLikelyNetworkError(e) ? 'Network error updating product.' : e.message;
+                        }
+                    }
+
+                    // 2. Optional secondary sync if hosted API_BASE_URL is configured
+                    const token = this.getAuthToken();
+                    if (token && API_BASE_URL) {
+                        try {
+                            const resp = await fetch(`${API_BASE_URL}/api/v1/user/products/${encodeURIComponent(id)}`, {
+                                method: 'PUT',
+                                headers: this.getAuthHeaders({ 'Content-Type': 'application/json' }),
+                                body: JSON.stringify(updatedPayload)
+                            });
+                            if (resp.ok) {
+                                updatedInCloud = true;
+                            } else if (!updatedInCloud && resp.status !== 404) {
+                                const err = await resp.json().catch(() => ({}));
+                                cloudErrMsg = err.detail || 'Could not update product on server';
+                            }
+                        } catch (e) {}
+                    }
+
+                    if (!updatedInCloud) {
+                        this.showToast(cloudErrMsg || 'Could not update product in cloud database. Check internet connection.', 'error');
+                        return;
+                    }
+
+                    prod.name = updatedPayload.name;
+                    prod.unit_price = updatedPayload.unit_price;
+                    prod.unit_cost = updatedPayload.unit_cost;
+                    prod.stock_on_hand = updatedPayload.stock_on_hand;
+                    prod.reorder_point = updatedPayload.reorder_point;
+                    prod.category_name = updatedPayload.category_name;
+                    prod.status = newStatus;
+
+                    this.saveProducts(products);
+                    this.showToast(`Updated ${prod.name}: Price ${this.formatINR(prod.unit_price)}, Stock ${prod.stock_on_hand}`, 'success');
+                    this.closeEditProductModal();
+                    await this.getProducts();
+                    await this.bindLivePageData();
+                    document.dispatchEvent(new CustomEvent('smartstock:catalog-updated', { detail: { products: this.getProductsSync(), product: prod } }));
                 }
-
-                prod.name = updatedPayload.name;
-                prod.unit_price = updatedPayload.unit_price;
-                prod.unit_cost = updatedPayload.unit_cost;
-                prod.stock_on_hand = updatedPayload.stock_on_hand;
-                prod.reorder_point = updatedPayload.reorder_point;
-                prod.category_name = updatedPayload.category_name;
-                prod.status = prod.stock_on_hand <= 0 ? 'out_of_stock' : (prod.stock_on_hand <= reorder ? 'low_stock' : 'active');
-
-                this.saveProducts(products);
-                this.showToast(`Updated ${prod.name}: Stock set to ${prod.stock_on_hand} (${prod.status.toUpperCase()})`, 'success');
-                this.closeEditProductModal();
-                await this.bindLivePageData();
-            }
+            });
         },
 
         openImportModal() {
@@ -3070,6 +3560,34 @@
             purchaseOrders.unshift(newPO);
             this.savePurchaseOrders(purchaseOrders);
 
+            // Sync draft PO to Supabase Cloud first (so syncPurchaseOrdersFromCloud preserves it)
+            try {
+                const sb = this.client();
+                const shopId = this.getActiveShopId();
+                if (sb && shopId) {
+                    const { data: inserted, error: insErr } = await sb.from('purchase_orders').insert({
+                        shop_id: shopId,
+                        po_number: newPO.po_number,
+                        status: 'draft',
+                        total_cost: newPO.total_amount,
+                        notes: newPO.notes
+                    }).select('id').single();
+                    if (!insErr && inserted && inserted.id) {
+                        newPO.id = inserted.id;
+                        if (Array.isArray(newPO.items) && newPO.items.length > 0) {
+                            await sb.from('purchase_order_items').insert(newPO.items.map(it => ({
+                                purchase_order_id: inserted.id,
+                                product_id: it.product_id,
+                                quantity_ordered: it.units,
+                                unit_cost: it.unit_cost,
+                                subtotal: Number(it.total_cost ?? (it.units * it.unit_cost)) || 0
+                            })));
+                        }
+                        this.savePurchaseOrders(purchaseOrders);
+                    }
+                }
+            } catch (e) { console.warn('Supabase draft PO sync error:', e); }
+
             // Sync draft PO to backend
             try {
                 const token = this.getAuthToken();
@@ -3096,6 +3614,100 @@
                     window.location.href = '05_purchase_orders.html';
                 }
             }, 500);
+        },
+
+        async syncPurchaseOrdersFromCloud() {
+            const sb = this.client();
+            const shopId = this.getActiveShopId();
+            const catalog = (typeof this.getProductsSync === 'function') ? this.getProductsSync() : [];
+            if (sb && shopId) {
+                try {
+                    const { data, error } = await sb
+                        .from('purchase_orders')
+                        .select('*, purchase_order_items(*), suppliers(name)')
+                        .eq('shop_id', shopId)
+                        .order('created_at', { ascending: false });
+                    if (!error && Array.isArray(data)) {
+                        const mapped = data.map(po => {
+                            const statusMap = {
+                                draft: 'draft',
+                                submitted: 'ordered',
+                                partially_received: 'in_transit',
+                                received: 'completed',
+                                cancelled: 'cancelled'
+                            };
+                            const items = (po.purchase_order_items || []).map(it => {
+                                const prod = catalog.find(p => String(p.id) === String(it.product_id));
+                                return {
+                                    product_id: it.product_id,
+                                    name: prod ? prod.name : 'Ordered Item',
+                                    sku: prod ? prod.sku : '',
+                                    units: Number(it.quantity_ordered) || 1,
+                                    unit_cost: Number(it.unit_cost) || 0,
+                                    total_cost: Number(it.subtotal) || 0
+                                };
+                            });
+                            return {
+                                id: po.id,
+                                po_number: po.po_number,
+                                created_at: po.created_at,
+                                status: statusMap[po.status] || po.status || 'ordered',
+                                supplier: (po.suppliers && po.suppliers.name) || 'Wholesale Supplier',
+                                items: items,
+                                total_amount: Number(po.total_cost) || 0,
+                                notes: po.notes || '',
+                                is_ai_generated: (po.notes || '').toLowerCase().includes('ai')
+                            };
+                        });
+                        this.savePurchaseOrders(mapped);
+                        return mapped;
+                    }
+                } catch (e) {
+                    console.warn('Supabase PO sync notice:', e);
+                }
+            }
+            return this.getPurchaseOrders();
+        },
+
+        async savePurchaseOrderToCloud(newPO) {
+            const sb = this.client();
+            const shopId = this.getActiveShopId();
+            if (!sb || !shopId) {
+                throw new Error('Cloud session required to save purchase order.');
+            }
+            const statusMap = {
+                draft: 'draft',
+                ordered: 'submitted',
+                in_transit: 'partially_received',
+                completed: 'received',
+                cancelled: 'cancelled'
+            };
+            const { data: sbPo, error } = await sb.from('purchase_orders').insert({
+                shop_id: shopId,
+                po_number: newPO.po_number,
+                status: statusMap[newPO.status] || 'submitted',
+                total_cost: Number(newPO.total_amount) || 0,
+                notes: `${newPO.notes || 'Purchase Order'} (${newPO.supplier || 'Wholesale'})`
+            }).select().single();
+            if (error || !sbPo) {
+                throw new Error((error && error.message) || 'Failed to persist purchase order in cloud.');
+            }
+            for (const it of (newPO.items || [])) {
+                const pid = String(it.product_id || '');
+                if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(pid)) {
+                    try {
+                        const { error: itemErr } = await sb.from('purchase_order_items').insert({
+                            purchase_order_id: sbPo.id,
+                            product_id: pid,
+                            quantity_ordered: Math.max(1, Number(it.units || it.quantity || 1)),
+                            unit_cost: Number(it.unit_cost || 0),
+                            subtotal: Number(it.total_cost || 0)
+                        });
+                        if (itemErr) console.warn('purchase_order_items notice:', itemErr.message);
+                    } catch (poItemEx) {}
+                }
+            }
+            return sbPo.id;
         },
 
         getPurchaseOrders() {
@@ -3167,6 +3779,34 @@
 
             purchaseOrders.unshift(newPO);
             this.savePurchaseOrders(purchaseOrders);
+
+            // Sync to Supabase Cloud first
+            try {
+                const sb = this.client();
+                const shopId = this.getActiveShopId();
+                if (sb && shopId) {
+                    const { data: inserted, error: insErr } = await sb.from('purchase_orders').insert({
+                        shop_id: shopId,
+                        po_number: poNumber,
+                        status: 'submitted',
+                        total_cost: newPO.total_amount,
+                        notes: newPO.notes
+                    }).select('id').single();
+                    if (!insErr && inserted && inserted.id) {
+                        newPO.id = inserted.id;
+                        if (Array.isArray(newPO.items) && newPO.items.length > 0) {
+                            await sb.from('purchase_order_items').insert(newPO.items.map(it => ({
+                                purchase_order_id: inserted.id,
+                                product_id: it.product_id,
+                                quantity_ordered: it.units,
+                                unit_cost: it.unit_cost,
+                                subtotal: Number(it.total_cost ?? (it.units * it.unit_cost)) || 0
+                            })));
+                        }
+                        this.savePurchaseOrders(purchaseOrders);
+                    }
+                }
+            } catch (e) { console.warn('Supabase PO sync error:', e); }
 
             // Sync to backend
             try {
@@ -3441,28 +4081,43 @@
                 notes: 'AI Automated Replenishment Order'
             };
 
+            // Persist directly to hosted Supabase Cloud
+            if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+                this.showToast('Internet connection required to issue purchase order.', 'error');
+                return;
+            }
+            let cloudPoId = null;
+            try {
+                cloudPoId = await this.savePurchaseOrderToCloud(newPO);
+                if (cloudPoId) newPO.id = cloudPoId;
+            } catch (e) {
+                this.showToast(e.message || 'Unable to save purchase order to cloud database.', 'error');
+                return;
+            }
+
+            if (API_BASE_URL) {
+                try {
+                    const token = this.getAuthToken();
+                    if (token) {
+                        fetch(`${API_BASE_URL}/api/v1/user/purchase-orders`, {
+                            method: 'POST',
+                            headers: this.getAuthHeaders({ 'Content-Type': 'application/json' }),
+                            body: JSON.stringify({
+                                id: newPO.id,
+                                po_number: poNumber,
+                                supplier: newPO.supplier,
+                                status: newPO.status,
+                                total_amount: newPO.total_amount,
+                                items: newPO.items
+                            })
+                        }).catch(() => {});
+                    }
+                } catch(e) {}
+            }
+
             purchaseOrders.unshift(newPO);
             this.savePurchaseOrders(purchaseOrders);
             this.saveProducts(products);
-
-            // Sync to backend if available
-            try {
-                const token = this.getAuthToken();
-                if (token) {
-                    fetch(`${API_BASE_URL}/api/v1/user/purchase-orders`, {
-                        method: 'POST',
-                        headers: this.getAuthHeaders({ 'Content-Type': 'application/json' }),
-                        body: JSON.stringify({
-                            id: newPO.id,
-                            po_number: poNumber,
-                            supplier: newPO.supplier,
-                            status: newPO.status,
-                            total_amount: newPO.total_amount,
-                            items: newPO.items
-                        })
-                    }).catch(e => console.warn('PO backend sync error:', e));
-                }
-            } catch(e) {}
 
             this.showToast(`Order ${poNumber} created & sent to supplier!`, 'success');
             localStorage.setItem('smartstock_po_filter', 'ordered');
@@ -3495,7 +4150,7 @@
 
                 if (Array.isArray(po.items)) {
                     po.items.forEach(it => {
-                        const units = Number(it.units !== undefined ? it.units : it.quantity);
+                        const units = Number(it.units ?? it.quantity_ordered ?? it.quantity ?? it.qty ?? 0);
                         if (!isFinite(units) || units <= 0) {
                             return; // skip non-positive or invalid units
                         }
@@ -3542,22 +4197,63 @@
                     });
                 }
 
+                if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+                    this.showToast('Internet connection required to receive purchase order into cloud inventory.', 'error');
+                    return { success: false, error: 'Offline' };
+                }
+
+                const sb = this.client();
+                const shopId = this.getActiveShopId();
+                if (sb && shopId) {
+                    try {
+                        const receivedItems = Array.isArray(po.items) ? po.items : [];
+                        const affectedIds = new Set(receivedItems.map(it => String(it.product_id || it.productId || '')).filter(Boolean));
+                        const affectedNames = new Set(receivedItems.map(it => (it.name || it.item || '').toLowerCase().trim()).filter(Boolean));
+                        for (const p of products) {
+                            const pidStr = String(p.id || '');
+                            const pNameNorm = (p.name || '').toLowerCase().trim();
+                            if (!affectedIds.has(pidStr) && !affectedNames.has(pNameNorm)) continue;
+                            const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(pidStr);
+                            if (isUuid) {
+                                const { error: prodUpdErr } = await sb.from('products').update({
+                                    stock_on_hand: Number(p.stock_on_hand) || 0,
+                                    stock_on_order: Number(p.stock_on_order) || 0,
+                                    status: p.status,
+                                    updated_at: new Date().toISOString()
+                                }).eq('shop_id', shopId).eq('id', p.id);
+                                if (prodUpdErr) throw prodUpdErr;
+                            }
+                        }
+                        if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(po.id))) {
+                            const { error: poErr } = await sb.from('purchase_orders').update({
+                                status: 'received',
+                                updated_at: new Date().toISOString()
+                            }).eq('shop_id', shopId).eq('id', po.id);
+                            if (poErr) throw poErr;
+                        }
+                    } catch (cloudErr) {
+                        this.showToast((cloudErr && cloudErr.message) || 'Failed updating cloud stock on PO receipt.', 'error');
+                        return { success: false, error: cloudErr.message };
+                    }
+                }
+
                 po.status = 'completed';
                 po.inwarded_at = new Date().toISOString();
 
                 this.saveProducts(products);
                 this.savePurchaseOrders(purchaseOrders);
 
-                // Sync receive to backend
-                try {
-                    const token = this.getAuthToken();
-                    if (token) {
-                        fetch(`${API_BASE_URL}/api/v1/user/purchase-orders/${po.id}/receive`, {
-                            method: 'POST',
-                            headers: this.getAuthHeaders()
-                        }).catch(e => console.warn('PO receive backend sync error:', e));
-                    }
-                } catch (e) {}
+                if (API_BASE_URL) {
+                    try {
+                        const token = this.getAuthToken();
+                        if (token) {
+                            fetch(`${API_BASE_URL}/api/v1/user/purchase-orders/${po.id}/receive`, {
+                                method: 'POST',
+                                headers: this.getAuthHeaders()
+                            }).catch(() => {});
+                        }
+                    } catch (e) {}
+                }
 
                 this.showToast(`Inwarded ${totalUnitsReceived} units from ${po.po_number}! Stock updated.`, 'success');
                 await this.bindLivePageData();
@@ -3659,8 +4355,20 @@
                 notes: 'Manual Purchase Order'
             };
 
+            if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+                this.showToast('Internet connection required to create purchase order.', 'error');
+                return;
+            }
+            try {
+                const cloudPoId = await this.savePurchaseOrderToCloud(newPO);
+                if (cloudPoId) newPO.id = cloudPoId;
+            } catch (e) {
+                this.showToast(e.message || 'Failed to save purchase order to cloud.', 'error');
+                return;
+            }
+
             const token = this.getAuthToken();
-            if (token) {
+            if (token && API_BASE_URL) {
                 try {
                     const resp = await fetch(`${API_BASE_URL}/api/v1/user/purchase-orders`, {
                         method: 'POST',
@@ -3674,16 +4382,11 @@
                             items: newPO.items
                         })
                     });
-                    if (!resp.ok) {
-                        const err = await resp.json().catch(() => ({}));
-                        this.showToast(err.detail || 'Failed to save purchase order to server', 'error');
-                        return;
+                    if (resp.ok) {
+                        const serverPo = await resp.json();
+                        if (serverPo && serverPo.id) newPO.id = serverPo.id;
                     }
-                    const serverPo = await resp.json();
-                    if (serverPo && serverPo.id) newPO.id = serverPo.id;
-                } catch (e) {
-                    console.warn('Backend PO submit unavailable; saving locally:', e);
-                }
+                } catch (e) {}
             }
 
             const products = await this.getProducts();
@@ -3730,11 +4433,23 @@
                 notes: data.notes || 'Manual Purchase Order'
             };
 
+            if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+                this.showToast('Internet connection required to create purchase order.', 'error');
+                return null;
+            }
+            try {
+                const cloudPoId = await this.savePurchaseOrderToCloud(newPO);
+                if (cloudPoId) newPO.id = cloudPoId;
+            } catch (e) {
+                this.showToast(e.message || 'Failed to save purchase order to cloud.', 'error');
+                return null;
+            }
+
             purchaseOrders.unshift(newPO);
             this.savePurchaseOrders(purchaseOrders);
 
             const token = this.getAuthToken();
-            if (token) {
+            if (token && API_BASE_URL) {
                 try {
                     await fetch(`${API_BASE_URL}/api/v1/user/purchase-orders`, {
                         method: 'POST',
@@ -3762,8 +4477,31 @@
                 this.showToast('Cannot change status of a completed PO.', 'warning');
                 return;
             }
+            if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+                this.showToast('Internet connection required to update PO status.', 'error');
+                return;
+            }
+            const sb = this.client();
+            const shopId = this.getActiveShopId();
+            if (sb && shopId && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(po.id))) {
+                const statusMap = {
+                    draft: 'draft',
+                    ordered: 'submitted',
+                    in_transit: 'partially_received',
+                    completed: 'received',
+                    cancelled: 'cancelled'
+                };
+                const { error } = await sb.from('purchase_orders').update({
+                    status: statusMap[newStatus] || 'submitted',
+                    updated_at: new Date().toISOString()
+                }).eq('shop_id', shopId).eq('id', po.id);
+                if (error) {
+                    this.showToast(error.message || 'Could not update PO status in cloud.', 'error');
+                    return;
+                }
+            }
             const token = this.getAuthToken();
-            if (token) {
+            if (token && API_BASE_URL) {
                 try {
                     const resp = await fetch(`${API_BASE_URL}/api/v1/user/purchase-orders/${encodeURIComponent(po.id)}/status`, {
                         method: 'PATCH',
@@ -3775,9 +4513,7 @@
                         this.showToast(err.detail || 'Could not update PO status', 'error');
                         return;
                     }
-                } catch (e) {
-                    console.warn('Backend PO status update offline:', e);
-                }
+                } catch (e) {}
             }
             po.status = newStatus;
             this.savePurchaseOrders(purchaseOrders);
@@ -5424,6 +6160,19 @@
                             } else {
                                 SmartStock.showToast(res.error.message || 'Registration failed.', 'error');
                             }
+                            if (res.error.code === 'account_exists' && typeof window.switchAuthTab === 'function') {
+                                const loginEmail = document.getElementById('merchant-email');
+                                if (loginEmail) loginEmail.value = email;
+                                setTimeout(() => {
+                                    window.switchAuthTab('signin');
+                                    const sErr = document.getElementById('auth-signin-error');
+                                    const sTxt = document.getElementById('auth-signin-error-text');
+                                    if (sErr && sTxt) {
+                                        sTxt.textContent = 'This email already has an account. Please sign in with your password.';
+                                        sErr.classList.remove('hidden');
+                                    }
+                                }, 900);
+                            }
                             return; // Halt!
                         }
 
@@ -5481,6 +6230,14 @@
 
         async bindLivePageData() {
             if (typeof document === 'undefined') return;
+            if (this._bindInFlight) return this._bindInFlight;
+            this._bindInFlight = this._executeBindLivePageData().finally(() => {
+                this._bindInFlight = null;
+            });
+            return this._bindInFlight;
+        },
+
+        async _executeBindLivePageData() {
             const currentPage = (typeof window !== 'undefined' && window.location && window.location.pathname) ? window.location.pathname.split('/').pop() : '';
             const storedUser = localStorage.getItem('smartstock_user');
             let parsedUser = null;
@@ -5490,15 +6247,66 @@
                 } catch (e) {}
             }
 
+            const sb = this.client();
+            const isOnline = (typeof navigator === 'undefined') || navigator.onLine !== false;
+
+            // Validate and restore live Supabase Auth session (auto-refreshes expired JWT tokens)
+            if (sb) {
+                try {
+                    const { data: sessionData, error: sessionErr } = await sb.auth.getSession();
+                    if (!sessionErr && sessionData && sessionData.session && sessionData.session.user) {
+                        const sbUser = sessionData.session.user;
+                        const cleanSbEmail = (sbUser.email || '').trim().toLowerCase();
+                        if (!parsedUser || (parsedUser.email || '').trim().toLowerCase() !== cleanSbEmail || !parsedUser.shop_id) {
+                            const resolved = await this.resolveShopForUser(sb, sbUser, cleanSbEmail);
+                            if (resolved.shopId) {
+                                parsedUser = {
+                                    email: cleanSbEmail,
+                                    store: resolved.storeName,
+                                    phone: resolved.phone,
+                                    manager: resolved.manager,
+                                    shop_id: resolved.shopId,
+                                    user_id: sbUser.id
+                                };
+                                localStorage.setItem('smartstock_user', JSON.stringify(parsedUser));
+                                localStorage.setItem('smartstock_shop_id', resolved.shopId);
+                            }
+                        }
+                        if (parsedUser && parsedUser.shop_id) {
+                            this.config.shopId = parsedUser.shop_id;
+                            this.config.activeStoreName = parsedUser.store || 'My Store';
+                            if (!this._realtimeChannel) {
+                                this.initRealtimeSync();
+                            }
+                        }
+                    } else if (sessionErr && isLikelyNetworkError(sessionErr)) {
+                        // Transient network failure while validating session — preserve existing user state
+                        console.warn('Transient network notice validating session:', sessionErr.message);
+                    } else if (isOnline && !API_BASE_URL) {
+                        // Online with no valid Supabase session or invalid/revoked refresh token -> enforce clean re-login
+                        if (parsedUser) {
+                            this.purgeAllTenantData();
+                            parsedUser = null;
+                        }
+                        if (currentPage && currentPage !== '01_signin.html') {
+                            window.location.href = '01_signin.html';
+                            return;
+                        }
+                    }
+                } catch (e) {
+                    console.warn('Session check notice:', e);
+                }
+            }
+
             // Auth Guard: If not signed in and trying to access any dashboard screen, redirect to signin
             if (currentPage && currentPage !== '01_signin.html' && (!parsedUser || !parsedUser.email)) {
                 window.location.href = '01_signin.html';
                 return;
             }
 
-            // Verify token server-side when token is present (reject forged/expired sessions)
+            // Optional backend verification only if explicit hosted API_BASE_URL is configured
             const authToken = this.getAuthToken();
-            if (currentPage && currentPage !== '01_signin.html' && authToken) {
+            if (currentPage && currentPage !== '01_signin.html' && authToken && API_BASE_URL) {
                 try {
                     const verifyRes = await fetch(`${API_BASE_URL}/api/v1/auth/me`, {
                         headers: { 'Authorization': `Bearer ${authToken}` }
@@ -5508,14 +6316,14 @@
                         window.location.href = '01_signin.html';
                         return;
                     }
-                } catch (netErr) {
-                    // Offline or backend unavailable - continue with cached session
-                }
+                } catch (netErr) {}
             }
 
             // If already signed in and on 01_signin.html, auto-proceed to overview
-            if (currentPage === '01_signin.html' && parsedUser && parsedUser.email) {
-                window.location.href = '02_overview.html';
+            if (currentPage === '01_signin.html') {
+                if (parsedUser && parsedUser.email) {
+                    window.location.href = '02_overview.html';
+                }
                 return;
             }
 
@@ -5527,6 +6335,9 @@
                 const syncTasks = [];
                 if (typeof this.syncSalesFromBackend === 'function') {
                     syncTasks.push(this.syncSalesFromBackend().catch(() => {}));
+                }
+                if (typeof this.syncPurchaseOrdersFromCloud === 'function') {
+                    syncTasks.push(this.syncPurchaseOrdersFromCloud().catch(() => {}));
                 }
                 if (typeof this.syncSuppliersFromBackend === 'function') {
                     syncTasks.push(this.syncSuppliersFromBackend().catch(() => {}));
@@ -6681,23 +7492,89 @@
         },
 
         async fetchUserProductForecast(productId, horizonDays = 14, model = 'best') {
+            if (!productId) return null;
             const token = this.getAuthToken();
-            if (!token || !productId) return null;
-            try {
-                const res = await fetch(`${API_BASE_URL}/api/v1/user/forecast`, {
-                    method: 'POST',
-                    headers: this.getAuthHeaders({ 'Content-Type': 'application/json' }),
-                    body: JSON.stringify({
-                        product_id: String(productId),
-                        horizon_days: horizonDays,
-                        model: model
-                    })
-                });
-                if (res.ok) return await res.json();
-            } catch (e) {
-                console.warn('User product forecast fetch failed:', e);
+            if (token && API_BASE_URL) {
+                try {
+                    const res = await fetch(`${API_BASE_URL}/api/v1/user/forecast`, {
+                        method: 'POST',
+                        headers: this.getAuthHeaders({ 'Content-Type': 'application/json' }),
+                        body: JSON.stringify({
+                            product_id: String(productId),
+                            horizon_days: horizonDays,
+                            model: model
+                        })
+                    });
+                    if (res.ok) return await res.json();
+                } catch (e) {
+                    console.warn('User product forecast fetch failed:', e);
+                }
             }
-            return null;
+
+            // Client-side demand forecast from Supabase Cloud sales history (Vercel & Mobile)
+            const products = this.getProductsSync();
+            const prod = products.find(p => String(p.id) === String(productId) || p.sku === productId);
+            if (!prod) return null;
+            const allSales = this.getSales();
+            const skuSales = allSales.filter(s =>
+                String(s.product_id || s.productId || '') === String(prod.id) ||
+                (s.product_name && prod.name && s.product_name.toLowerCase().trim() === prod.name.toLowerCase().trim())
+            );
+            if (skuSales.length === 0) {
+                return { status: 'ok', insufficient_history: true, history: [], forecast: [], net_recommended_order_qty: 0 };
+            }
+
+            const byDate = {};
+            skuSales.forEach(s => {
+                const d = (s.date || String(s.timestamp || '').slice(0, 10));
+                if (d) byDate[d] = (byDate[d] || 0) + (Number(s.units !== undefined ? s.units : s.qty) || 1);
+            });
+            const dates = Object.keys(byDate).sort();
+            const history = dates.slice(-30).map(d => ({ date: d, sales: byDate[d] }));
+            const totalUnits = history.reduce((acc, h) => acc + h.sales, 0);
+            const avgDaily = history.length > 0 ? (totalUnits / history.length) : 0;
+
+            // Compute day-of-week seasonal averages from actual history
+            const dowSum = [0, 0, 0, 0, 0, 0, 0];
+            const dowCnt = [0, 0, 0, 0, 0, 0, 0];
+            dates.forEach(d => {
+                const dow = new Date(d + 'T00:00:00Z').getUTCDay();
+                dowSum[dow] += byDate[d];
+                dowCnt[dow] += 1;
+            });
+
+            const forecast = [];
+            const lastDate = dates.length > 0 ? new Date(dates[dates.length - 1] + 'T00:00:00Z') : new Date();
+            for (let i = 1; i <= horizonDays; i++) {
+                const dt = new Date(lastDate.getTime() + i * 86400000);
+                const dStr = dt.toISOString().slice(0, 10);
+                const dow = dt.getUTCDay();
+                const dowAvg = dowCnt[dow] > 0 ? (dowSum[dow] / dowCnt[dow]) : avgDaily;
+                const pred = Math.round(((dowAvg * 0.7) + (avgDaily * 0.3)) * 10) / 10;
+                forecast.push({
+                    date: dStr,
+                    predicted_sales: pred,
+                    lower_bound: Math.max(0, Math.round(pred * 0.75 * 10) / 10),
+                    upper_bound: Math.round(pred * 1.28 * 10) / 10
+                });
+            }
+            const totalForecast = Math.round(forecast.reduce((acc, f) => acc + f.predicted_sales, 0));
+            const onHand = Number(prod.stock_on_hand) || 0;
+            const safety = Number(prod.safety_stock) || 3;
+            const netOrder = Math.max(0, totalForecast + safety - onHand);
+
+            return {
+                status: 'ok',
+                has_sufficient_data: true,
+                insufficient_history: false,
+                model_used: 'Cloud Moving Average',
+                avg_daily_demand: Math.round(avgDaily * 10) / 10,
+                total_forecast_demand: totalForecast,
+                net_recommended_order_qty: netOrder,
+                history,
+                forecasts: forecast,
+                forecast
+            };
         },
 
         async fetchBackendAnomalies(store = 1, item = 1, method = 'any') {
@@ -6737,12 +7614,21 @@
             const lowItems = products.filter(p => (Number(p.stock_on_hand) || 0) > 0 && (Number(p.stock_on_hand) || 0) <= (Number(p.reorder_point) || 5));
 
             const token = this.getAuthToken();
-            if (token) {
+            if (API_BASE_URL || token) {
                 try {
                     const res = await fetch(`${API_BASE_URL}/api/v1/ai/assistant`, {
                         method: 'POST',
                         headers: this.getAuthHeaders({ 'Content-Type': 'application/json' }),
-                        body: JSON.stringify({ prompt: promptText, context_type: 'custom' }),
+                        body: JSON.stringify({
+                            prompt: promptText,
+                            context_type: 'custom',
+                            store_context: {
+                                sku_count: products.length,
+                                out_of_stock: outItems.length,
+                                low_stock: lowItems.length,
+                                today_revenue: summaryToday.revenue
+                            }
+                        }),
                         signal: signal
                     });
 
@@ -6794,9 +7680,21 @@
             const q = (promptText || '').toLowerCase();
             let reply = '';
             let recommendations = [];
-            if (/\b(hi|hello|hey|namaste|good morning|how are you|how do you do)\b/.test(q)) {
-                reply = `Namaste! Hello! I am doing great, thank you for asking! 😊 How are things at the store today? I have live access to your active catalog (${this.formatNumber(products.length)} SKUs), sales velocity, and open supplier orders. What would you like to review or plan today?`;
-            } else if (/\b(festival|festivals|seasonal|christmas|holiday|holidays|new year|pongal|sankranti|winter|wedding)\b/.test(q)) {
+            if (/\b(hi|hello|hey|namaste|good morning|good afternoon|good evening|how are you|how do you do|whats up|what's up|wassup|wasup|sup|hows it going|how's it going)\b/.test(q)) {
+                reply = `Hey there! Everything is running smoothly on my end. 😊 How's your day going? Whenever you're ready, we can chat about anything or check on your store (${this.formatNumber(products.length)} SKUs, ${this.formatINR(summaryToday.revenue)} in today's sales).`;
+            } else if (/\b(thanks|thank you|thx|cool|awesome|great|nice|ok|okay)\b/.test(q) && q.length < 40) {
+                reply = `Anytime! Let me know if you want to brainstorm business ideas, check reorders, or talk about anything else.`;
+            } else if (/\b(who are you|what can you do|help)\b/.test(q)) {
+                reply = `I'm your SmartStock AI Partner! You can chat with me casually, ask retail/pricing/festival strategy questions, or ask about your live store—like reorders, top-selling items, slow movers, and supplier deliveries.`;
+            } else if (/\b(sankranti|sankranthi|pongal|lohri|uttarayan)\b/.test(q)) {
+                reply = `Makar Sankranti / Pongal is a huge Kirana demand window! 🪁🌾\n\nCustomers stock up heavily on **til (sesame seeds), jaggery (gud), pure ghee, raw rice, moong dal, groundnuts, and festive sweets**. I've prepared a targeted Sankranti stock-up list below so you can order ahead of the rush.`;
+                recommendations = [
+                    { name: "Organic Jaggery (Gud) 1kg", category: "Festive Staples", suggested_qty: 30, estimated_cost: 65.0, supplier: "Metro Wholesale", reason: "Essential for til-gud laddoos & Pongal dishes" },
+                    { name: "White Sesame Seeds (Til) 500g", category: "Festive Staples", suggested_qty: 25, estimated_cost: 95.0, supplier: "Regional Agro Traders", reason: "Peak Makar Sankranti demand" },
+                    { name: "Pure Cow Ghee 500ml", category: "Dairy & Oils", suggested_qty: 20, estimated_cost: 290.0, supplier: "Amul / Dairy Depot", reason: "High festive cooking & sweet-making velocity" },
+                    { name: "Raw Rice & Moong Dal Combo", category: "Grains & Pulses", suggested_qty: 25, estimated_cost: 110.0, supplier: "City Grain Wholesalers", reason: "Core Pongal / Khichdi festival staple" }
+                ];
+            } else if (/\b(festival|festivals|seasonal|christmas|holiday|holidays|new year|winter|wedding)\b/.test(q)) {
                 reply = `December is here, and Christmas and New Year celebrations are right around the corner! 🎄✨\n\nMajor upcoming demand windows include **Christmas (Dec 25)** and **New Year (Jan 1)**, followed shortly by **Makar Sankranti & Pongal** in mid-January.\n\nDuring this period, neighborhood footfall jumps for holiday impulse goods like Santa caps & party hats, rich plum cakes, festive gift chocolates, and decorative candles. I've prepared a recommended stock-up list below so you can order them in advance before wholesale stocks run out!`;
                 recommendations = [
                     {
@@ -6871,7 +7769,60 @@
 
     function initSmartStock() {
         if (typeof document === 'undefined') return;
-        SmartStock.client();
+        const sb = SmartStock.client();
+        if (sb && !SmartStock._authListenerBound) {
+            SmartStock._authListenerBound = true;
+            try {
+                sb.auth.onAuthStateChange((event, session) => {
+                    if (event === 'SIGNED_OUT') {
+                        if (SmartStock._signingOut) return;
+                        const page = window.location?.pathname?.split('/').pop() || '';
+                        SmartStock.purgeAllTenantData();
+                        if (page && page !== '01_signin.html') {
+                            window.location.href = '01_signin.html';
+                        }
+                    } else if (event === 'TOKEN_REFRESHED' && session && session.user) {
+                        SmartStock.bindLivePageData().catch(() => {});
+                    }
+                });
+            } catch (e) {}
+        }
+
+        if (typeof window !== 'undefined' && !SmartStock._lifecycleBound) {
+            SmartStock._lifecycleBound = true;
+            let _resyncTimer = null;
+            const resyncFromCloud = () => {
+                if (navigator.onLine === false) return;
+                if (_resyncTimer) clearTimeout(_resyncTimer);
+                _resyncTimer = setTimeout(() => {
+                    _resyncTimer = null;
+                    if (navigator.onLine !== false) {
+                        SmartStock.bindLivePageData().catch(() => {});
+                    }
+                }, 250);
+            };
+            window.addEventListener('smartstock:app-foreground', resyncFromCloud);
+            window.addEventListener('online', () => {
+                SmartStock.showToast('Connection restored. Syncing latest cloud data...', 'info');
+                resyncFromCloud();
+            });
+            window.addEventListener('offline', () => {
+                SmartStock.showToast('You are offline. Changes require an internet connection.', 'warning');
+            });
+            window.addEventListener('smartstock:network-change', (ev) => {
+                if (ev.detail && ev.detail.online) {
+                    resyncFromCloud();
+                } else if (ev.detail && ev.detail.online === false) {
+                    SmartStock.showToast('No internet connection detected.', 'warning');
+                }
+            });
+            document.addEventListener('visibilitychange', () => {
+                if (document.visibilityState === 'visible') {
+                    resyncFromCloud();
+                }
+            });
+        }
+
         SmartStock.injectModals();
         SmartStock.bindNavigation();
         SmartStock.bindLivePageData();

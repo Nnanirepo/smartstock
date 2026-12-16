@@ -1,28 +1,13 @@
-# SmartStock Production Readiness Progress Log
-
-- [x] Initial Codebase and Architecture Audit completed.
-  - Root cause of 90-day CSV import bug confirmed: `smartstock_sales_history_90days.csv` (2,188 rows) treated as product catalog deduplicated on SKU, yielding 30 valid and 2,158 skipped duplicates.
-  - Root cause of Web vs iPhone authentication mismatch confirmed: `SmartStock/ContentView.swift` hardcoded `192.168.1.5:8000` (actual Mac IP is `10.123.219.74`), missing Supabase configuration injection, causing network timeout and offline isolation in iOS WKWebView localStorage.
-  - Root cause of auth isolation confirmed: FastAPI auth handled only SQLite `app_users`; Supabase Auth `auth.users` had 0 users.
-- [x] Supabase Cloud Schema, Triggers, and RLS audit and hardening.
-  - Columns `category_name`, `supplier` provisioned and verified in Supabase Postgres.
-- [x] Unified Supabase Authentication implementation for Web and iOS.
-  - Seed merchant `owner@sharmakirana.in` authenticated seamlessly across Supabase Auth and SQLite.
-- [x] CRUD persistence and localStorage leakage elimination.
-  - Manual product creation synchronously commits to Supabase and SQLite; resets inventory filter pills to display immediately in Inventory & POS.
-- [x] 90-day CSV import and historical sales reconciliation repair.
-  - `smartstock_sales_history_90days.csv` (2,188 rows, 29 SKUs, ₹3,12,339 revenue) processed and imported with 100% fidelity without stock decrement.
-- [x] Live cloud connection for all AI intelligence modules.
-  - Holt-Winters and Random Forest forecasting linked to imported sales records.
-- [x] Full business data export engine (CSV & XLSX).
-- [x] Developer diagnostic dashboard and Supabase Realtime synchronization.
-- [x] Complete Regression & Priority 8 Test Batteries:
-  - `tests/test_priority_8_battery.py`: 8/8 passed
-  - `tests/test_six_persistence_scenarios.py`: 6/6 passed
-  - `tests/test_mandatory_suite.py`: 12/12 passed
-  - Total: 26/26 tests passed (100% pass rate).
-- [x] Settings "Reset Inventory to 0 Items" and HTML5 Price Input Validation Repaired:
-  - Added atomic backend endpoint `/api/v1/user/inventory/reset` to delete merchant catalog and sales from SQLite and Supabase.
-  - Replaced HTML5 input restriction `step="0.5" min="0.01"` with `step="any" min="0"` across Add Product and Edit SKU modals, fixing the "enter a value between 239.51 and 240.41" browser validation error.
-  - Purged 983 duplicate products that flooded the `trial@gmail.com` catalog with unit price 2026.
-  - Bumped PWA service worker and scripts to `v=2.6`.
+[2026-12-01 Power Mode] Mobile App Auth, Cloud Connection & Sync Repair Started
+- Completed audit of website (stitch/) vs iOS (SmartStock/) vs Android (SmartStockAndroid/) vs Supabase (txpvoqdecsjpmklelxdb).
+- Verified website and app/ backend will remain completely untouched.
+- Identified root causes: laptop URL dependency, empty Android anon key, Supabase identities=[] duplicate signup loophole, localStorage auth fallback, missing direct Supabase edit/PO/supplier sync, missing Keychain storage, hardcoded 1.0 (1) build version.
+- Implemented native iOS Keychain storage (KeychainStore.swift), standalone ContentView.swift (navigation allowlist, NWPathMonitor, scenePhase, top-most presenter alert handling, Keychain script rebuild), and Info.plist / pbxproj (v2.11.0 / build 11, ATS HTTPS-only).
+- Implemented Android Keystore AES-GCM encrypted token storage (SmartStockWebView.kt), origin-gated config injection, lifecycle guards, MIXED_CONTENT_NEVER_ALLOW, and versionCode 11 / versionName 2.11.0.
+- Hardened mobile smartstock-bridge.js & 13_diagnostics.html: shared Supabase auth (txpvoqdecsjpmklelxdb), duplicate identities=[] guard, Keychain-only token storage (0 sb-* keys in localStorage), direct Supabase CRUD/POS/PO/supplier sync, serialized mutations, idempotency, offline-vs-auth separation, coalesced/debounced bindLivePageData().
+- Verified:
+  * node --check on SmartStock/stitch/smartstock-bridge.js and SmartStockAndroid/app/src/main/assets/stitch/smartstock-bridge.js: PASSED
+  * xcodebuild -project SmartStock.xcodeproj -scheme SmartStock -destination "generic/platform=iOS" clean build: ** BUILD SUCCEEDED ** (v2.11.0 build 11)
+  * ./gradlew assembleDebug (SmartStockAndroid): BUILD SUCCESSFUL (v2.11.0 versionCode 11)
+  * Playwright headless Chromium standalone mobile E2E suite against live Supabase Cloud: 13/13 PASSED (0 localhost calls, 0 JS errors, 0 sb-* tokens in localStorage)
+  * Physical iPhone install pending device reconnection (xcrun devicectl list devices showed Nnani's iphone State: unavailable).

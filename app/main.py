@@ -677,19 +677,25 @@ def register_user(req: UserRegisterRequest, db: sqlite3.Connection = Depends(get
             "id": sb_uid,
             "email": clean_email,
             "full_name": req.manager or store,
-            "phone": req.phone or "",
             "role": "owner",
         }, on_conflict="id").execute()
 
-        store_code = f"STORE-{abs(hash(clean_email)) % 900 + 100}"
-        shop_res = sb_admin.table("shops").upsert({
-            "store_code": store_code,
-            "name": store,
-            "owner_email": clean_email,
-            "phone": req.phone or "",
-        }, on_conflict="store_code").select().single().execute()
-        if shop_res.data:
-            sb_shop_id = shop_res.data["id"]
+        existing_shops = sb_admin.table("shops").select("id").eq("owner_id", sb_uid).limit(1).execute().data
+        if existing_shops:
+            sb_shop_id = existing_shops[0]["id"]
+        else:
+            import hashlib
+            digest = hashlib.sha256(clean_email.encode("utf-8")).hexdigest()[:6].upper()
+            store_code = f"STORE-{digest}"
+            shop_res = sb_admin.table("shops").insert({
+                "store_code": store_code,
+                "name": store,
+                "owner_id": sb_uid,
+                "currency": "INR",
+            }).execute()
+            sb_shop_id = shop_res.data[0]["id"] if shop_res.data else None
+
+        if sb_shop_id:
             sb_admin.table("shop_members").upsert({
                 "shop_id": sb_shop_id,
                 "user_id": sb_uid,

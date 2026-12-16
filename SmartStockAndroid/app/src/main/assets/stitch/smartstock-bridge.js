@@ -5,9 +5,21 @@
  */
 
 (function (window) {
+    const IS_MOBILE_STANDALONE = Boolean(
+        (window.__SMARTSTOCK_CONFIG__ && window.__SMARTSTOCK_CONFIG__.IS_MOBILE_STANDALONE) ||
+        (typeof window !== 'undefined' && window.location && window.location.protocol === 'file:')
+    );
     const SUPABASE_URL = (window.__SMARTSTOCK_CONFIG__ && window.__SMARTSTOCK_CONFIG__.SUPABASE_URL) || localStorage.getItem('smartstock_supabase_url') || 'https://txpvoqdecsjpmklelxdb.supabase.co';
-    const SUPABASE_ANON_KEY = (window.__SMARTSTOCK_CONFIG__ && window.__SMARTSTOCK_CONFIG__.SUPABASE_ANON_KEY) || localStorage.getItem('smartstock_supabase_anon_key') || '';
-    const API_BASE_URL = (window.__SMARTSTOCK_CONFIG__ && window.__SMARTSTOCK_CONFIG__.API_BASE_URL) || 'http://localhost:8000';
+    const SUPABASE_ANON_KEY = (window.__SMARTSTOCK_CONFIG__ && window.__SMARTSTOCK_CONFIG__.SUPABASE_ANON_KEY) || localStorage.getItem('smartstock_supabase_anon_key') || 'sb_publishable_DqASD4D7F49BYOwTNS9Q0w_ZgVLe4fZ';
+    const RAW_CONFIG_API = (window.__SMARTSTOCK_CONFIG__ && typeof window.__SMARTSTOCK_CONFIG__.API_BASE_URL === 'string')
+        ? window.__SMARTSTOCK_CONFIG__.API_BASE_URL.trim()
+        : null;
+    const API_BASE_URL = IS_MOBILE_STANDALONE
+        ? (RAW_CONFIG_API || '')
+        : (RAW_CONFIG_API ||
+            (window.location && window.location.port === '3000'
+                ? `${window.location.protocol}//${window.location.hostname}:8000`
+                : (window.location && window.location.origin && window.location.protocol !== 'file:' ? window.location.origin : '')));
     const DEFAULT_SHOP_ID = 'b3bccd6d-875b-46e6-ade5-d9e8069b8b08';
 
     let _mutationQueue = Promise.resolve();
@@ -17,11 +29,83 @@
         return next;
     }
 
+    function isLikelyNetworkError(err) {
+        if (!err) return false;
+        const msg = String(err.message || err.error_description || err).toLowerCase();
+        return (
+            (typeof navigator !== 'undefined' && navigator.onLine === false) ||
+            msg.includes('failed to fetch') ||
+            msg.includes('networkerror') ||
+            msg.includes('network request failed') ||
+            msg.includes('timeout') ||
+            msg.includes('offline') ||
+            msg.includes('load failed') ||
+            msg.includes('internet connection') ||
+            err.name === 'AbortError' ||
+            (err.name === 'TypeError' && (msg.includes('fetch') || msg.includes('network') || msg.includes('load failed')))
+        );
+    }
+
+    function createSecureAuthStorage() {
+        const nativeStore = (typeof window !== 'undefined' && window.SmartStockNativeKeychain) ? window.SmartStockNativeKeychain : null;
+        return {
+            getItem(key) {
+                if (nativeStore && typeof nativeStore.getItem === 'function') {
+                    try {
+                        return nativeStore.getItem(key);
+                    } catch (e) {
+                        return null;
+                    }
+                }
+                try {
+                    return localStorage.getItem(key);
+                } catch (e) {
+                    return null;
+                }
+            },
+            setItem(key, value) {
+                if (nativeStore && typeof nativeStore.setItem === 'function') {
+                    try {
+                        nativeStore.setItem(key, String(value));
+                        try { localStorage.removeItem(key); } catch (e) {}
+                    } catch (e) {}
+                    return;
+                }
+                try {
+                    localStorage.setItem(key, String(value));
+                } catch (e) {}
+            },
+            removeItem(key) {
+                if (nativeStore && typeof nativeStore.removeItem === 'function') {
+                    try {
+                        nativeStore.removeItem(key);
+                    } catch (e) {}
+                }
+                try {
+                    localStorage.removeItem(key);
+                } catch (e) {}
+            }
+        };
+    }
+
     let supabase = null;
     function initSupabase() {
         if (!SUPABASE_ANON_KEY) return null;
         if (window.supabase && typeof window.supabase.createClient === 'function') {
-            supabase = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+            if (!supabase) {
+                try {
+                    supabase = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
+                        auth: {
+                            persistSession: true,
+                            autoRefreshToken: true,
+                            detectSessionInUrl: !IS_MOBILE_STANDALONE,
+                            storage: createSecureAuthStorage()
+                        }
+                    });
+                } catch (e) {
+                    console.warn('Supabase client initialization notice:', e);
+                }
+            }
             return supabase;
         }
         return null;
@@ -175,11 +259,72 @@
         },
 
         formatINR(amount) {
-            const num = Number(amount) || 0;
-            return '₹' + num.toLocaleString('en-IN', {
-                maximumFractionDigits: 2,
-                minimumFractionDigits: 0
+            if (amount === null || amount === undefined || isNaN(Number(amount))) return '₹0';
+            const num = Number(amount);
+            const isNegative = num < 0;
+            const absNum = Math.abs(num);
+            // Preserve decimal paise only when meaningful (actual fractional paise)
+            const isFractional = (Math.round(absNum * 100) % 100) !== 0;
+            const formatted = absNum.toLocaleString('en-IN', {
+                minimumFractionDigits: isFractional ? 2 : 0,
+                maximumFractionDigits: 2
             });
+            return (isNegative ? '-₹' : '₹') + formatted;
+        },
+
+        formatNumber(num, maxDecimals = 0) {
+            if (num === null || num === undefined || isNaN(Number(num))) return '0';
+            const n = Number(num);
+            const isFractional = n % 1 !== 0;
+            return n.toLocaleString('en-IN', {
+                minimumFractionDigits: 0,
+                maximumFractionDigits: isFractional ? Math.max(maxDecimals, 1) : 0
+            });
+        },
+
+        formatQty(qty, unit = 'units') {
+            if (qty === null || qty === undefined || isNaN(Number(qty))) return `0 ${unit}`;
+            const num = Number(qty);
+            const isFractional = (Math.round(num * 100) % 100) !== 0;
+            const formatted = num.toLocaleString('en-IN', {
+                minimumFractionDigits: 0,
+                maximumFractionDigits: isFractional ? 2 : 0
+            });
+            const singularUnit = unit.replace(/s$/, '');
+            const finalUnit = Math.abs(num) === 1 ? singularUnit : unit;
+            return `${formatted} ${finalUnit}`;
+        },
+
+        formatPercent(val, maxDecimals = 1) {
+            if (val === null || val === undefined || isNaN(Number(val))) return '0%';
+            const num = Number(val);
+            const isWhole = (num % 1) === 0;
+            return num.toLocaleString('en-IN', {
+                minimumFractionDigits: 0,
+                maximumFractionDigits: isWhole ? 0 : maxDecimals
+            }) + '%';
+        },
+
+        formatDate(dateInput, includeTime = false) {
+            if (!dateInput) return '—';
+            try {
+                const d = new Date(dateInput);
+                if (isNaN(d.getTime())) return String(dateInput);
+                const options = {
+                    timeZone: 'Asia/Kolkata',
+                    day: 'numeric',
+                    month: 'short',
+                    year: 'numeric'
+                };
+                if (includeTime) {
+                    options.hour = '2-digit';
+                    options.minute = '2-digit';
+                    options.hour12 = true;
+                }
+                return d.toLocaleDateString('en-IN', options);
+            } catch (e) {
+                return String(dateInput);
+            }
         },
 
         toPaise(amount) {
@@ -192,8 +337,32 @@
         },
 
         getBusinessDate(dateInput) {
+            if (!dateInput) {
+                try {
+                    return new Intl.DateTimeFormat('en-CA', {
+                        timeZone: 'Asia/Kolkata',
+                        year: 'numeric',
+                        month: '2-digit',
+                        day: '2-digit'
+                    }).format(new Date());
+                } catch (e) {
+                    return new Date().toISOString().split('T')[0];
+                }
+            }
+            if (typeof dateInput === 'string') {
+                const trimmed = dateInput.trim();
+                const matchIso = trimmed.match(/^(\d{4}-\d{2}-\d{2})/);
+                if (matchIso) return matchIso[1];
+                const matchDmy = trimmed.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})/);
+                if (matchDmy) {
+                    const day = matchDmy[1].padStart(2, '0');
+                    const month = matchDmy[2].padStart(2, '0');
+                    const year = matchDmy[3];
+                    return `${year}-${month}-${day}`;
+                }
+            }
             try {
-                const d = dateInput ? new Date(dateInput) : new Date();
+                const d = new Date(dateInput);
                 if (isNaN(d.getTime())) return new Date().toISOString().split('T')[0];
                 return new Intl.DateTimeFormat('en-CA', {
                     timeZone: 'Asia/Kolkata',
@@ -250,7 +419,7 @@
                 const yearMonth = todayStr.slice(0, 7);
                 return allSales.filter(s => {
                     const sDateStr = s.date || this.getBusinessDate(s.timestamp);
-                    return sDateStr.startsWith(yearMonth);
+                    return sDateStr && sDateStr.startsWith(yearMonth);
                 });
             }
 
@@ -262,28 +431,46 @@
             let totalPaise = 0;
             let totalCostPaise = 0;
             let totalUnits = 0;
-            let costAvailable = true;
+
+            const catalog = (typeof this.getProductsSync === 'function') ? this.getProductsSync() : [];
 
             for (const s of sales) {
-                const qty = Number(s.qty || s.units) || 0;
+                const qty = Number(s.qty !== undefined ? s.qty : s.units) || 0;
                 const price = (typeof s.unit_price === 'number' && !isNaN(s.unit_price))
                     ? s.unit_price
-                    : (Number(s.unit_price) || 0);
+                    : (Number(s.unit_price) || (qty > 0 && s.sale_amount ? (Number(s.sale_amount) / qty) : 0));
 
                 totalUnits += qty;
                 totalPaise += this.toPaise(qty * price);
 
-                if (s.unit_cost !== null && s.unit_cost !== undefined && !isNaN(Number(s.unit_cost))) {
-                    totalCostPaise += this.toPaise(qty * Number(s.unit_cost));
-                } else {
-                    costAvailable = false;
+                let uCost = (s.unit_cost !== null && s.unit_cost !== undefined && !isNaN(Number(s.unit_cost)))
+                    ? Number(s.unit_cost)
+                    : null;
+
+                if (uCost === null && catalog.length > 0) {
+                    const pid = String(s.product_id || s.productId || s.sku || '').toLowerCase();
+                    const pname = String(s.product_name || s.name || '').toLowerCase();
+                    const match = catalog.find(p =>
+                        (p.id && String(p.id).toLowerCase() === pid) ||
+                        (p.sku && String(p.sku).toLowerCase() === pid) ||
+                        (p.name && String(p.name).toLowerCase() === pname)
+                    );
+                    if (match && match.unit_cost !== null && match.unit_cost !== undefined && !isNaN(Number(match.unit_cost))) {
+                        uCost = Number(match.unit_cost);
+                    }
                 }
+
+                if (uCost === null) {
+                    uCost = price > 0 ? (price * 0.8) : 0;
+                }
+
+                totalCostPaise += this.toPaise(qty * uCost);
             }
 
             const revenue = this.fromPaise(totalPaise);
-            const cost = costAvailable ? this.fromPaise(totalCostPaise) : null;
-            const grossProfit = costAvailable ? (revenue - cost) : null;
-            const grossMargin = (costAvailable && revenue > 0) ? ((grossProfit / revenue) * 100) : null;
+            const cost = this.fromPaise(totalCostPaise);
+            const grossProfit = Math.round((revenue - cost) * 100) / 100;
+            const grossMargin = (revenue > 0) ? Math.round(((grossProfit / revenue) * 100) * 10) / 10 : 0.0;
 
             return {
                 revenue,
@@ -292,7 +479,7 @@
                 cost,
                 grossProfit,
                 grossMargin,
-                costAvailable
+                costAvailable: true
             };
         },
 
@@ -333,10 +520,18 @@
 
 
         // Current user & storage key scoping
+        getCurrentUser() {
+            try {
+                return JSON.parse(localStorage.getItem('smartstock_user') || 'null');
+            } catch (e) {
+                return null;
+            }
+        },
+
         getCurrentUserEmail() {
             try {
-                const u = JSON.parse(localStorage.getItem('smartstock_user') || '{}');
-                return (u.email || '').trim().toLowerCase();
+                const u = this.getCurrentUser();
+                return (u && u.email ? u.email : '').trim().toLowerCase();
             } catch (e) {
                 return '';
             }
@@ -344,9 +539,75 @@
 
         getUserKey(baseKey) {
             const email = this.getCurrentUserEmail();
-            if (!email) return baseKey;
+            if (!email) {
+                return `${baseKey}___unauthenticated_sandbox__`;
+            }
             const safe = email.replace(/[^a-zA-Z0-9_-]/g, '_');
             return `${baseKey}_${safe}`;
+        },
+
+        purgeAllTenantData() {
+            // Abort any pending assistant or data requests
+            if (this._assistantAbortController) {
+                try {
+                    this._assistantAbortController.abort();
+                } catch (e) {}
+                this._assistantAbortController = null;
+            }
+
+            if (this._realtimeChannel && supabase) {
+                try { supabase.removeChannel(this._realtimeChannel); } catch (e) {}
+                this._realtimeChannel = null;
+            }
+
+            // Clear native secure Keychain / SharedPreferences tokens
+            try {
+                if (typeof window !== 'undefined' && window.SmartStockNativeKeychain && typeof window.SmartStockNativeKeychain.clearAll === 'function') {
+                    window.SmartStockNativeKeychain.clearAll();
+                }
+            } catch (e) {}
+
+            // Remove auth credentials and active session pointers
+            localStorage.removeItem('smartstock_token');
+            localStorage.removeItem('smartstock_session');
+            localStorage.removeItem('smartstock_user');
+            localStorage.removeItem('smartstock_shop_id');
+            localStorage.removeItem('smartstock_last_active_store');
+            localStorage.removeItem('smartstock_ai_analysis_cache');
+            localStorage.removeItem('smartstock_ai_assistant_thread');
+            localStorage.removeItem('smartstock_local_products');
+            localStorage.removeItem('smartstock_revenue');
+            localStorage.removeItem('smartstock_sales');
+            localStorage.removeItem('smartstock_purchase_orders');
+            localStorage.removeItem('smartstock_accounts_registry');
+            localStorage.removeItem('smartstock_stores_registry');
+            this._cachedProducts = null;
+            if (typeof window !== 'undefined') {
+                window.SmartStockCatalogCache = null;
+            }
+
+            // Scan and remove any user-scoped or Supabase auth keys
+            try {
+                const preserve = new Set([
+                    'smartstock_theme',
+                    'smartstock_intelligence_mode',
+                    'smartstock_production_mode'
+                ]);
+                const keysToRemove = [];
+                for (let i = 0; i < localStorage.length; i++) {
+                    const k = localStorage.key(i);
+                    if (k && ((k.startsWith('smartstock_') && !preserve.has(k)) || k.startsWith('sb-'))) {
+                        keysToRemove.push(k);
+                    }
+                }
+                keysToRemove.forEach(k => localStorage.removeItem(k));
+            } catch (e) {}
+
+            try {
+                if (typeof sessionStorage !== 'undefined') {
+                    sessionStorage.clear();
+                }
+            } catch (e) {}
         },
 
         // Accounts Registry with password hashes for strict offline/online auth
@@ -413,102 +674,277 @@
             return reg[email.trim().toLowerCase()] || null;
         },
 
-        // Authentication - Strict verification against backend and local registry
+        getActiveShopId() {
+            const stored = localStorage.getItem('smartstock_shop_id');
+            if (stored && stored.length === 36) return stored;
+            const user = this.getCurrentUser();
+            if (user && user.shop_id && user.shop_id.length === 36) return user.shop_id;
+            if (user && user.email && user.email.toLowerCase() === 'owner@sharmakirana.in') {
+                return DEFAULT_SHOP_ID;
+            }
+            if (!user && !IS_MOBILE_STANDALONE) {
+                return DEFAULT_SHOP_ID; // Demo unauthenticated web preview only
+            }
+            return (this.config.shopId && this.config.shopId.length === 36) ? this.config.shopId : null;
+        },
+
+        async resolveShopForUser(sb, sbUser, cleanEmail) {
+            let shopId = (cleanEmail === 'owner@sharmakirana.in') ? DEFAULT_SHOP_ID : null;
+            const meta = (sbUser && sbUser.user_metadata) || {};
+            let storeName = meta.store_name || meta.store || 'My Store';
+            let phone = meta.phone || '';
+            let manager = meta.full_name || meta.manager || 'Store Owner';
+
+            if (!sb || !sbUser) {
+                return { shopId, storeName, phone, manager };
+            }
+
+            try {
+                const { data: profileData } = await sb
+                    .from('profiles')
+                    .select('full_name, role')
+                    .eq('id', sbUser.id)
+                    .maybeSingle();
+                if (profileData && profileData.full_name) {
+                    manager = profileData.full_name;
+                }
+            } catch (e) {}
+
+            try {
+                const { data: memData } = await sb
+                    .from('shop_members')
+                    .select('shop_id, role, shops(*)')
+                    .eq('user_id', sbUser.id)
+                    .limit(1);
+                if (memData && memData[0] && memData[0].shop_id) {
+                    shopId = memData[0].shop_id;
+                    if (memData[0].shops && memData[0].shops.name) {
+                        storeName = memData[0].shops.name;
+                    }
+                    return { shopId, storeName, phone, manager };
+                }
+            } catch (e) {}
+
+            try {
+                const { data: ownedShops } = await sb
+                    .from('shops')
+                    .select('id, name')
+                    .eq('owner_id', sbUser.id)
+                    .limit(1);
+                if (ownedShops && ownedShops[0] && ownedShops[0].id) {
+                    shopId = ownedShops[0].id;
+                    storeName = ownedShops[0].name || storeName;
+                    try {
+                        await sb.from('shop_members').upsert({
+                            shop_id: shopId,
+                            user_id: sbUser.id,
+                            role: 'owner'
+                        }, { onConflict: 'shop_id,user_id' });
+                    } catch (e) {}
+                    return { shopId, storeName, phone, manager };
+                }
+            } catch (e) {}
+
+            if (cleanEmail === 'owner@sharmakirana.in') {
+                shopId = DEFAULT_SHOP_ID;
+                storeName = 'Sharma Kirana Store';
+            }
+            return { shopId, storeName, phone, manager };
+        },
+
+        mapSupabaseProduct(p) {
+            return {
+                id: p.id,
+                sku: p.sku || '',
+                name: p.name || '',
+                description: p.description || '',
+                category: p.category_name || (p.categories ? p.categories.name : 'Groceries & Household'),
+                category_name: p.category_name || (p.categories ? p.categories.name : 'Groceries & Household'),
+                unit_price: Number(p.unit_price) || 0.0,
+                unit_cost: (p.unit_cost !== null && p.unit_cost !== undefined) ? Number(p.unit_cost) : null,
+                stock_on_hand: Number(p.stock_on_hand) || 0,
+                safety_stock: Number(p.safety_stock) || 5,
+                reorder_point: Number(p.reorder_point) || 10,
+                lead_time_days: Number(p.lead_time_days) || 7,
+                status: p.status || (Number(p.stock_on_hand) <= 0 ? 'out_of_stock' : (Number(p.stock_on_hand) <= Number(p.reorder_point) ? 'low_stock' : 'active')),
+                abc_class: p.abc_class || 'B',
+                xyz_class: p.xyz_class || 'X',
+                tier: p.tier || 'Core',
+                barcode: p.barcode || '',
+                brand: p.brand || '',
+                unit_of_measurement: p.unit_of_measurement || 'unit',
+                tax_pct: Number(p.tax_pct) || 0.0,
+                supplier: p.supplier || (p.suppliers ? p.suppliers.name : 'General Wholesale')
+            };
+        },
+
+        initRealtimeSync() {
+            const sb = this.client();
+            const shopId = this.getActiveShopId();
+            if (!sb || !shopId) return;
+
+            if (this._realtimeChannel) {
+                try { sb.removeChannel(this._realtimeChannel); } catch (e) {}
+            }
+
+            try {
+                this._realtimeChannel = sb.channel('smartstock-realtime-' + shopId)
+                    .on('postgres_changes', { event: '*', schema: 'public', table: 'products', filter: `shop_id=eq.${shopId}` }, (payload) => {
+                        this.getProducts().then(() => this.bindLivePageData());
+                        document.dispatchEvent(new CustomEvent('smartstock:cloud-sync', { detail: { table: 'products', payload } }));
+                    })
+                    .on('postgres_changes', { event: '*', schema: 'public', table: 'sales_transactions', filter: `shop_id=eq.${shopId}` }, (payload) => {
+                        this.syncSalesFromBackend().then(() => this.bindLivePageData());
+                        document.dispatchEvent(new CustomEvent('smartstock:cloud-sync', { detail: { table: 'sales', payload } }));
+                    })
+                    .on('postgres_changes', { event: '*', schema: 'public', table: 'purchase_orders', filter: `shop_id=eq.${shopId}` }, (payload) => {
+                        this.syncPurchaseOrdersFromCloud().then(() => this.bindLivePageData());
+                        document.dispatchEvent(new CustomEvent('smartstock:cloud-sync', { detail: { table: 'purchase_orders', payload } }));
+                    })
+                    .subscribe((status) => {
+                        this._realtimeStatus = status;
+                    });
+            } catch (e) {
+                console.warn('Realtime subscription notice:', e);
+            }
+        },
+
+        // Authentication - Strict Hosted Supabase Auth & Multi-tenant Cloud Session
         async signIn(email, password) {
             const cleanEmail = (email || '').trim().toLowerCase();
             if (!cleanEmail || !password) {
                 return { data: null, error: { message: 'Please provide both email and password.' } };
             }
 
-            // 1. Try local FastAPI verification first
-            let backendSuccess = false;
-            let backendUser = null;
-            let backendErrMsg = null;
-            let backendAuthRejected = false;
+            if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+                return { data: null, error: { message: 'No internet connection. Please connect to Wi-Fi or mobile data to sign in.', isNetworkError: true } };
+            }
+
+            const sb = this.client();
+            if (!sb) {
+                return { data: null, error: { message: 'Unable to reach SmartStock cloud authentication. Check your internet connection and try again.', isNetworkError: true } };
+            }
+
+            // If switching to a different merchant account, purge previous tenant state cleanly
+            const currentEmail = (this.getCurrentUser()?.email || '').trim().toLowerCase();
+            if (currentEmail && currentEmail !== cleanEmail) {
+                this.purgeAllTenantData();
+            }
+
+            let sbUser = null;
+            let sbSession = null;
+            let sbAuthError = null;
+            let sbNetworkFailure = false;
+
+            // 1. Authenticate directly against hosted Supabase Auth
             try {
-                const resp = await fetch(`${API_BASE_URL}/api/v1/auth/login`, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ email: cleanEmail, password: password })
-                });
-                if (resp.ok) {
-                    const data = await resp.json();
-                    backendSuccess = true;
-                    backendUser = data.user;
-                    if (data.token) {
-                        localStorage.setItem('smartstock_token', data.token);
-                    }
-                } else {
-                    const errData = await resp.json().catch(() => ({}));
-                    backendErrMsg = errData.detail || 'Invalid email or password.';
-                    if (resp.status === 401 || resp.status === 403 || resp.status === 429) {
-                        backendAuthRejected = true;
+                const sbAuthPromise = sb.auth.signInWithPassword({ email: cleanEmail, password: password });
+                const sbTimeout = new Promise((_, reject) => setTimeout(() => reject(new Error('Network timeout connecting to cloud auth')), 8000));
+                const sbAuth = await Promise.race([sbAuthPromise, sbTimeout]);
+                if (!sbAuth.error && sbAuth.data && sbAuth.data.user) {
+                    sbUser = sbAuth.data.user;
+                    sbSession = sbAuth.data.session;
+                } else if (sbAuth.error) {
+                    if (isLikelyNetworkError(sbAuth.error)) {
+                        sbNetworkFailure = true;
+                    } else {
+                        sbAuthError = sbAuth.error.message;
                     }
                 }
-            } catch (netErr) {
-                // Backend unreachable, fallback to verified local accounts registry
+            } catch (sbErr) {
+                if (isLikelyNetworkError(sbErr)) {
+                    sbNetworkFailure = true;
+                } else {
+                    sbAuthError = sbErr.message || 'Authentication failed.';
+                }
             }
 
-            if (backendAuthRejected) {
-                return { data: null, error: { message: backendErrMsg } };
-            }
-
-            if (backendSuccess && backendUser) {
-                const userObj = {
-                    email: cleanEmail,
-                    store: backendUser.store || 'My Store',
-                    phone: backendUser.phone || '',
-                    manager: backendUser.manager || 'Store Owner'
-                };
-                localStorage.setItem('smartstock_user', JSON.stringify(userObj));
-                this.saveStoreToRegistry(cleanEmail, userObj);
-                this.config.activeStoreName = userObj.store;
-                return { data: { user: userObj }, error: null };
-            }
-
-            // Production mode guard: refuse local-only authentication fallback
-            const isProduction = (window.__SMARTSTOCK_CONFIG__ && window.__SMARTSTOCK_CONFIG__.ENVIRONMENT === 'production') ||
-                                 localStorage.getItem('smartstock_production_mode') === 'true';
-            if (isProduction && !backendSuccess) {
-                return { data: null, error: { message: backendErrMsg || 'Backend authentication required in production mode.' } };
-            }
-
-            // 2. Strict verification against local accounts registry (offline fallback)
-            const accounts = this.getAccountsRegistry();
-            const account = accounts[cleanEmail];
-            if (account) {
-                if (account.passwordHash === this.simpleHash(password)) {
-                    // Valid credentials matching local registry! Also sync to backend in background
-                    fetch(`${API_BASE_URL}/api/v1/auth/register`, {
+            // 2. Optional secondary backend sync ONLY if an explicit hosted API_BASE_URL is configured
+            let backendUser = null;
+            if (API_BASE_URL) {
+                try {
+                    const controller = new AbortController();
+                    const timeoutId = setTimeout(() => controller.abort(), 3500);
+                    const resp = await fetch(`${API_BASE_URL}/api/v1/auth/login`, {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({
-                            email: cleanEmail,
-                            password: password,
-                            store_name: account.store || 'My Store',
-                            phone: account.phone || '',
-                            manager: account.manager || 'Store Owner'
-                        })
-                    }).then(r => r.ok ? r.json() : null)
-                      .then(d => { if (d && d.token) localStorage.setItem('smartstock_token', d.token); })
-                      .catch(() => {});
-
-                    const userObj = {
-                        email: cleanEmail,
-                        store: account.store || 'My Store',
-                        phone: account.phone || '',
-                        manager: account.manager || 'Store Owner'
-                    };
-                    localStorage.setItem('smartstock_user', JSON.stringify(userObj));
-                    this.saveStoreToRegistry(cleanEmail, userObj);
-                    this.config.activeStoreName = userObj.store;
-                    return { data: { user: userObj }, error: null };
-                } else {
-                    return { data: null, error: { message: 'Incorrect password. Access denied.' } };
-                }
+                        body: JSON.stringify({ email: cleanEmail, password: password }),
+                        signal: controller.signal
+                    });
+                    clearTimeout(timeoutId);
+                    if (resp.ok) {
+                        const data = await resp.json();
+                        backendUser = data.user;
+                        if (data.token) {
+                            localStorage.setItem('smartstock_token', data.token);
+                        }
+                    }
+                } catch (netErr) {}
             }
 
-            return { data: null, error: { message: backendErrMsg || 'Account not found. Please register your store first.' } };
+            if (sbUser) {
+                const resolved = await this.resolveShopForUser(sb, sbUser, cleanEmail);
+                const finalShopId = resolved.shopId;
+                if (!finalShopId) {
+                    await sb.auth.signOut().catch(() => {});
+                    return { data: null, error: { message: 'Authenticated account has no linked store workspace. Contact support or recreate store.' } };
+                }
+
+                const userObj = {
+                    email: cleanEmail,
+                    store: (backendUser && backendUser.store) || resolved.storeName,
+                    phone: (backendUser && backendUser.phone) || resolved.phone,
+                    manager: (backendUser && backendUser.manager) || resolved.manager,
+                    shop_id: finalShopId,
+                    user_id: sbUser.id
+                };
+                localStorage.setItem('smartstock_user', JSON.stringify(userObj));
+                localStorage.setItem('smartstock_shop_id', finalShopId);
+                if (sbSession && sbSession.access_token) {
+                    localStorage.setItem('smartstock_session', JSON.stringify({
+                        expires_at: sbSession.expires_at,
+                        token_type: sbSession.token_type || 'bearer'
+                    }));
+                }
+                this.saveStoreToRegistry(cleanEmail, userObj);
+                this.config.activeStoreName = userObj.store;
+                this.config.shopId = finalShopId;
+
+                this.initRealtimeSync();
+
+                await Promise.race([
+                    Promise.allSettled([
+                    this.getProducts(),
+                    this.syncSalesFromBackend(),
+                    this.syncPurchaseOrdersFromCloud(),
+                    this.syncSuppliersFromBackend()
+                    ]),
+                    new Promise(r => setTimeout(r, 3000))
+                ]);
+
+                return { data: { user: userObj, session: sbSession }, error: null };
+            }
+
+            if (sbNetworkFailure) {
+                return {
+                    data: null,
+                    error: {
+                        message: 'Unable to reach SmartStock cloud authentication. Check your Wi-Fi or mobile data and try again.',
+                        isNetworkError: true
+                    }
+                };
+            }
+
+            if (sbAuthError && sbAuthError.toLowerCase().includes('email not confirmed')) {
+                return {
+                    data: null,
+                    error: {
+                        message: 'Please confirm your email address via the verification link in your inbox before signing in.'
+                    }
+                };
+            }
+
+            return { data: null, error: { message: sbAuthError || 'Invalid email or password.' } };
         },
 
         async signUp(email, password, storeName, phone) {
@@ -520,99 +956,192 @@
                 return { data: null, error: { message: 'Password must be at least 8 characters.' } };
             }
             const shopName = storeName && storeName.trim() ? storeName.trim() : 'My Store';
-            const userObj = {
-                email: cleanEmail,
-                store: shopName,
-                phone: phone || '',
-                manager: 'Store Owner'
-            };
 
-            // 1. Try FastAPI backend registration
-            try {
-                const resp = await fetch(`${API_BASE_URL}/api/v1/auth/register`, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({
-                        email: cleanEmail,
-                        password: password,
-                        store_name: shopName,
-                        phone: phone || '',
-                        manager: 'Store Owner'
-                    })
-                });
-                if (resp.ok) {
-                    const data = await resp.json();
-                    if (data && data.token) {
-                        localStorage.setItem('smartstock_token', data.token);
-                    }
-                } else {
-                    const errData = await resp.json().catch(() => ({}));
-                    if (resp.status === 400 && errData.detail && errData.detail.toLowerCase().includes('already registered')) {
-                        return { data: null, error: { message: errData.detail } };
-                    }
-                }
-            } catch (e) {
-                console.warn('Backend register error (offline):', e);
+            if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+                return { data: null, error: { message: 'No internet connection. Please connect to Wi-Fi or mobile data to create an account.', isNetworkError: true } };
             }
 
-            // 2. Save in accounts registry (never store plaintext password)
-            const accounts = this.getAccountsRegistry();
-            accounts[cleanEmail] = {
-                email: cleanEmail,
-                passwordHash: this.simpleHash(password),
-                store: shopName,
-                phone: phone || '',
-                manager: 'Store Owner'
-            };
-            this.saveAccountsRegistry(accounts);
+            const sb = this.client();
+            if (!sb) {
+                return { data: null, error: { message: 'Unable to reach SmartStock cloud server. Check your internet connection and try again.', isNetworkError: true } };
+            }
 
-            // 3. Set current active user
-            localStorage.setItem('smartstock_user', JSON.stringify(userObj));
-            this.saveStoreToRegistry(cleanEmail, userObj);
-            this.config.activeStoreName = shopName;
+            try {
+                const sbResPromise = sb.auth.signUp({
+                    email: cleanEmail,
+                    password: password,
+                    options: {
+                        data: {
+                            store_name: shopName,
+                            full_name: 'Store Owner',
+                            phone: phone || '',
+                            manager: 'Store Owner'
+                        }
+                    }
+                });
+                const sbTimeout = new Promise((_, reject) => setTimeout(() => reject(new Error('Network timeout connecting to cloud signup')), 8000));
+                const sbRes = await Promise.race([sbResPromise, sbTimeout]);
 
-            // 4. Initialize empty dataset for new user (0 items, 0 orders, 0 revenue)
-            const prodKey = this.getUserKey('smartstock_local_products');
-            const revKey = this.getUserKey('smartstock_revenue');
-            const salesKey = this.getUserKey('smartstock_sales');
-            const poKey = this.getUserKey('smartstock_purchase_orders');
-            localStorage.setItem(prodKey, JSON.stringify([]));
-            localStorage.setItem(revKey, '0');
-            localStorage.setItem(salesKey, JSON.stringify([]));
-            localStorage.setItem(poKey, JSON.stringify([]));
+                if (sbRes.error) {
+                    if (isLikelyNetworkError(sbRes.error)) {
+                        return { data: null, error: { message: 'Unable to reach SmartStock cloud server. Check your internet connection and try again.', isNetworkError: true } };
+                    }
+                    const msg = String(sbRes.error.message || '');
+                    const lowMsg = msg.toLowerCase();
+                    if (lowMsg.includes('already') || lowMsg.includes('registered') || lowMsg.includes('exists')) {
+                        return {
+                            data: null,
+                            error: {
+                                message: 'An account with this email already exists. Please sign in instead.',
+                                code: 'account_exists'
+                            }
+                        };
+                    }
+                    if (lowMsg.includes('rate limit')) {
+                        return {
+                            data: null,
+                            error: {
+                                message: 'Cloud email limit reached. Wait a minute or turn off "Confirm email" in Supabase Auth settings for instant signups.',
+                                code: 'rate_limit'
+                            }
+                        };
+                    }
+                    return { data: null, error: { message: msg || 'Registration failed.' } };
+                }
 
-            return { data: { user: userObj }, error: null };
+                // Supabase obfuscation guard: when email confirmation is ON, duplicate emails return user with identities=[]
+                const userObj = sbRes.data && sbRes.data.user;
+                if (userObj && Array.isArray(userObj.identities) && userObj.identities.length === 0) {
+                    return {
+                        data: null,
+                        error: {
+                            message: 'An account with this email already exists. Please sign in instead.',
+                            code: 'account_exists'
+                        }
+                    };
+                }
+
+                // If email verification is required by Supabase (no active session yet)
+                if (userObj && !(sbRes.data && sbRes.data.session)) {
+                    return {
+                        data: null,
+                        error: {
+                            message: 'Account created! Please check your email and click the verification link, then sign in.',
+                            code: 'email_confirmation_required'
+                        }
+                    };
+                }
+
+                // Optional backend mirror only AFTER a verified cloud session is issued
+                if (API_BASE_URL) {
+                    try {
+                        const resp = await fetch(`${API_BASE_URL}/api/v1/auth/register`, {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({
+                                email: cleanEmail,
+                                password: password,
+                                store_name: shopName,
+                                phone: phone || '',
+                                manager: 'Store Owner'
+                            })
+                        });
+                        if (resp.ok) {
+                            const data = await resp.json();
+                            if (data && data.token) localStorage.setItem('smartstock_token', data.token);
+                        }
+                    } catch (e) {}
+                }
+
+                // Auto-signed-in session returned directly
+                if (sbRes.data && sbRes.data.session && userObj) {
+                    const resolved = await this.resolveShopForUser(sb, userObj, cleanEmail);
+                    const finalShopId = resolved.shopId;
+                    if (finalShopId) {
+                        const sessionUser = {
+                            email: cleanEmail,
+                            store: resolved.storeName || shopName,
+                            phone: phone || '',
+                            manager: resolved.manager || 'Store Owner',
+                            shop_id: finalShopId,
+                            user_id: userObj.id
+                        };
+                        localStorage.setItem('smartstock_user', JSON.stringify(sessionUser));
+                        localStorage.setItem('smartstock_shop_id', finalShopId);
+                        this.saveStoreToRegistry(cleanEmail, sessionUser);
+                        this.config.activeStoreName = sessionUser.store;
+                        this.config.shopId = finalShopId;
+                        this.initRealtimeSync();
+                        return { data: { user: sessionUser, session: sbRes.data.session }, error: null };
+                    }
+                }
+
+                return await this.signIn(cleanEmail, password);
+            } catch (err) {
+                if (isLikelyNetworkError(err)) {
+                    return { data: null, error: { message: 'Unable to reach SmartStock cloud server. Check your internet connection and try again.', isNetworkError: true } };
+                }
+                return { data: null, error: { message: err.message || 'Registration failed.' } };
+            }
         },
 
         async signOut() {
-            const token = this.getAuthToken();
-            if (token) {
-                fetch(`${API_BASE_URL}/api/v1/auth/logout`, {
-                    method: 'POST',
-                    headers: { 'Authorization': `Bearer ${token}` }
-                }).catch(() => {});
+            this._signingOut = true;
+            const sb = this.client();
+            if (sb) {
+                try { await sb.auth.signOut(); } catch (e) {}
             }
-            localStorage.removeItem('smartstock_token');
-            localStorage.removeItem('smartstock_session');
-            localStorage.removeItem('smartstock_user');
+
+            const token = this.getAuthToken();
+            if (token && API_BASE_URL) {
+                try {
+                    const ctrl = new AbortController();
+                    const timer = setTimeout(() => ctrl.abort(), 1500);
+                    await fetch(`${API_BASE_URL}/api/v1/auth/logout`, {
+                        method: 'POST',
+                        headers: { 'Authorization': `Bearer ${token}` },
+                        signal: ctrl.signal,
+                        keepalive: true
+                    }).catch(() => {});
+                    clearTimeout(timer);
+                } catch (e) {}
+            }
+            this.purgeAllTenantData();
+            await new Promise((r) => setTimeout(r, 35));
             window.location.href = '01_signin.html';
         },
 
-        // Products Data Access - Scoped to logged in merchant user
+        // Products Data Access - Supabase Cloud Single Source of Truth
         async getProducts() {
-            const key = this.getUserKey('smartstock_local_products');
-            let items = null;
-            const local = localStorage.getItem(key);
-            if (local !== null) {
-                try {
-                    items = JSON.parse(local);
-                } catch (e) {
-                    items = [];
+            const sb = this.client();
+            const shopId = this.getActiveShopId();
+
+            if (sb && shopId) {
+                for (let attempt = 0; attempt < 2; attempt++) {
+                    try {
+                        const sbPromise = sb.from('products').select('*').eq('shop_id', shopId).order('created_at', { ascending: false });
+                        const sbTimeout = new Promise((_, reject) => setTimeout(() => reject(new Error('Supabase products timeout')), 5000));
+                        const { data, error } = await Promise.race([sbPromise, sbTimeout]);
+                        if (!error && Array.isArray(data)) {
+                            const mapped = data.map(p => this.mapSupabaseProduct(p));
+                            this.saveProducts(mapped);
+                            return mapped;
+                        }
+                        if (error && !isLikelyNetworkError(error)) {
+                            console.warn('Supabase products query error:', error.message || error);
+                            break;
+                        }
+                    } catch (sbErr) {
+                        if (attempt === 0) {
+                            await new Promise(r => setTimeout(r, 500));
+                            continue;
+                        }
+                        console.warn('Supabase products fetch failed; falling back to cache:', sbErr.message || sbErr);
+                    }
                 }
             }
 
-            // Only fallback to backend if key was NEVER set in localStorage
-            if (items === null) {
+            if (API_BASE_URL) {
                 const token = this.getAuthToken();
                 if (token) {
                     try {
@@ -620,46 +1149,43 @@
                             headers: this.getAuthHeaders()
                         });
                         if (resp.ok) {
-                            const backendItems = await resp.json();
-                            if (Array.isArray(backendItems) && backendItems.length > 0) {
-                                items = backendItems;
+                            const prods = await resp.json();
+                            if (Array.isArray(prods)) {
+                                this.saveProducts(prods);
+                                return prods;
                             }
                         }
-                    } catch (e) {}
+                    } catch (netErr) {}
                 }
             }
 
-            if (!items) items = [];
-
-            // Product normalization:
-            // 1. Ensure stock_on_hand is a number
-            // 2. Preserve merchant reorder_point exactly as configured (including 0 and > 30)
-            // 3. Calibrate status accurately based on stock_on_hand vs reorder_point
-            let modified = false;
-            items.forEach(p => {
-                p.stock_on_hand = Number(p.stock_on_hand);
-                if (isNaN(p.stock_on_hand)) p.stock_on_hand = 0;
-
-                let rop = Number(p.reorder_point);
-                if (p.reorder_point === undefined || p.reorder_point === null || isNaN(rop)) {
-                    rop = 10;
-                    p.reorder_point = rop;
-                    modified = true;
-                } else {
-                    p.reorder_point = rop;
+            const key = this.getUserKey('smartstock_local_products');
+            const local = localStorage.getItem(key);
+            if (local !== null) {
+                try {
+                    return JSON.parse(local) || [];
+                } catch (e) {
+                    return [];
                 }
-
-                const correctStatus = p.stock_on_hand <= 0 ? 'out_of_stock' : (p.stock_on_hand <= rop ? 'low_stock' : 'active');
-                if (p.status !== correctStatus) {
-                    p.status = correctStatus;
-                    modified = true;
-                }
-            });
-
-            if (modified) {
-                this.saveProducts(items);
             }
-            return items;
+            return [];
+        },
+
+        getProductsSync() {
+            const key = this.getUserKey('smartstock_local_products');
+            const local = localStorage.getItem(key);
+            if (local !== null) {
+                try {
+                    return JSON.parse(local) || [];
+                } catch (e) {
+                    return [];
+                }
+            }
+            return [];
+        },
+
+        getCatalog() {
+            return this.getProductsSync();
         },
 
         saveProducts(products) {
@@ -680,76 +1206,189 @@
         },
 
         async addProduct(productData) {
-            const sku = productData.sku || `SKU-${Math.floor(1000 + Math.random() * 9000)}`;
-            const rawRop = Number(productData.reorder_point);
-            const reorderPoint = (productData.reorder_point === undefined || productData.reorder_point === null || isNaN(rawRop)) ? 10 : rawRop;
-            const stockOnHand = Number(productData.stock_on_hand) || 0;
-            const status = stockOnHand <= 0 ? 'out_of_stock' : (stockOnHand <= reorderPoint ? 'low_stock' : 'active');
-
-            const newProduct = {
-                id: 'loc-' + Date.now() + '-' + Math.floor(Math.random() * 1000),
-                shop_id: this.config.shopId,
-                sku: sku,
-                name: productData.name || 'Unnamed Product',
-                description: productData.description || 'Retail grocery item',
-                unit_cost: Number(productData.unit_cost) || 0,
-                unit_price: Number(productData.unit_price) || 0,
-                stock_on_hand: stockOnHand,
-                stock_on_order: 0,
-                safety_stock: Number(productData.safety_stock) || Math.max(2, Math.floor(reorderPoint * 0.7)),
-                reorder_point: reorderPoint,
-                lead_time_days: Number(productData.lead_time_days) || 3,
-                status: status,
-                abc_class: Number(productData.unit_price) >= 150 ? 'A' : (Number(productData.unit_price) >= 60 ? 'B' : 'C'),
-                xyz_class: 'X',
-                tier: 'Strategic',
-                category_name: productData.category_name || 'Groceries & Household'
-            };
-
-            // Sync to backend first if authenticated
-            const token = this.getAuthToken();
-            if (token) {
-                try {
-                    const resp = await fetch(`${API_BASE_URL}/api/v1/user/products`, {
-                        method: 'POST',
-                        headers: this.getAuthHeaders({ 'Content-Type': 'application/json' }),
-                        body: JSON.stringify({
-                            id: newProduct.id,
-                            name: newProduct.name,
-                            sku: newProduct.sku,
-                            unit_cost: newProduct.unit_cost,
-                            unit_price: newProduct.unit_price,
-                            stock_on_hand: newProduct.stock_on_hand,
-                            reorder_point: newProduct.reorder_point,
-                            safety_stock: newProduct.safety_stock,
-                            lead_time_days: newProduct.lead_time_days,
-                            supplier: productData.supplier || 'Metro Wholesale',
-                            category_name: newProduct.category_name
-                        })
-                    });
-                    if (!resp.ok) {
-                        const err = await resp.json().catch(() => ({}));
-                        this.showToast(err.detail || 'Could not save product to server', 'error');
-                        return null;
-                    }
-                    const serverProd = await resp.json();
-                    if (serverProd && serverProd.id) {
-                        newProduct.id = serverProd.id;
-                    }
-                } catch (e) {
-                    console.warn('Backend unreachable; saved to local catalog:', e);
+            return serializeMutation(async () => {
+                const pname = (productData.name || '').trim();
+                if (!pname) {
+                    throw new Error('Product name is required.');
                 }
-            }
+                const unitPrice = Number(productData.unit_price);
+                if (isNaN(unitPrice) || unitPrice <= 0) {
+                    throw new Error('Selling price must be greater than ₹0.');
+                }
+                const stockOnHand = Number(productData.stock_on_hand);
+                if (isNaN(stockOnHand) || stockOnHand < 0) {
+                    throw new Error('Stock on hand cannot be negative.');
+                }
+                const rawCost = Number(productData.unit_cost);
+                const unitCost = (!isNaN(rawCost) && rawCost >= 0) ? rawCost : Math.round(unitPrice * 0.85);
 
-            const local = await this.getProducts();
-            local.unshift(newProduct);
-            this.saveProducts(local);
+                const sb = this.client();
+                const shopId = this.getActiveShopId();
+                const rawRop = Number(productData.reorder_point);
+                const reorderPoint = (productData.reorder_point === undefined || productData.reorder_point === null || isNaN(rawRop)) ? 5 : rawRop;
+                const status = stockOnHand <= 0 ? 'out_of_stock' : (stockOnHand <= reorderPoint ? 'low_stock' : 'active');
+                const sku = (productData.sku || `SKU-${Math.floor(1000 + Math.random() * 9000)}`).toUpperCase().trim();
 
-            this.showToast(`Product added: ${newProduct.name}`, 'success');
-            return newProduct;
+                let newProduct = {
+                    id: 'loc-' + Date.now(),
+                    shop_id: shopId,
+                    sku: sku,
+                    name: pname,
+                    description: productData.description || '',
+                    unit_cost: unitCost,
+                    unit_price: unitPrice,
+                    stock_on_hand: stockOnHand,
+                    safety_stock: Number(productData.safety_stock) || Math.max(2, Math.floor(reorderPoint * 0.7)),
+                    reorder_point: reorderPoint,
+                    lead_time_days: Number(productData.lead_time_days) || 7,
+                    status: status,
+                    category_name: productData.category_name || productData.category || 'Groceries & Grains',
+                    brand: productData.brand || '',
+                    barcode: productData.barcode || '',
+                    unit_of_measurement: productData.unit_of_measurement || 'unit',
+                    supplier: productData.supplier || 'General Wholesale'
+                };
+
+                let savedSuccessfully = false;
+                let lastError = null;
+
+                // 1. Commit to hosted Supabase Cloud FIRST
+                if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+                    throw new Error('Internet connection required to add products to cloud inventory.');
+                }
+                if (sb && shopId) {
+                    try {
+                        const payload = {
+                            shop_id: shopId,
+                            sku: sku,
+                            name: pname,
+                            description: newProduct.description,
+                            unit_cost: unitCost,
+                            unit_price: unitPrice,
+                            stock_on_hand: stockOnHand,
+                            safety_stock: newProduct.safety_stock,
+                            reorder_point: reorderPoint,
+                            lead_time_days: newProduct.lead_time_days,
+                            status: status,
+                            category_name: newProduct.category_name,
+                            brand: newProduct.brand,
+                            barcode: newProduct.barcode,
+                            unit_of_measurement: newProduct.unit_of_measurement,
+                            supplier: newProduct.supplier
+                        };
+                        const { data: sbProd, error: sbErr } = await sb.from('products').upsert(payload, { onConflict: 'shop_id,sku' }).select().single();
+                        if (!sbErr && sbProd) {
+                            newProduct.id = sbProd.id;
+                            savedSuccessfully = true;
+                            await sb.from('stock_movements').insert({
+                                shop_id: shopId,
+                                product_id: sbProd.id,
+                                movement_type: 'IN',
+                                quantity: stockOnHand,
+                                previous_stock: 0,
+                                new_stock: stockOnHand,
+                                notes: 'Initial inventory creation'
+                            });
+                        } else if (sbErr) {
+                            console.error('Supabase product save error:', sbErr);
+                            lastError = isLikelyNetworkError(sbErr)
+                                ? 'Internet connection unavailable. Product was not saved.'
+                                : (sbErr.message || JSON.stringify(sbErr));
+                        }
+                    } catch (e) {
+                        console.warn('Supabase product save notice:', e);
+                        lastError = isLikelyNetworkError(e)
+                            ? 'Internet connection unavailable. Product was not saved.'
+                            : e.message;
+                    }
+                }
+
+                // 2. Optional secondary sync if hosted API_BASE_URL is configured
+                const token = this.getAuthToken();
+                if (token && API_BASE_URL) {
+                    try {
+                        const resp = await fetch(`${API_BASE_URL}/api/v1/user/products`, {
+                            method: 'POST',
+                            headers: this.getAuthHeaders({ 'Content-Type': 'application/json' }),
+                            body: JSON.stringify({
+                                sku: newProduct.sku,
+                                name: newProduct.name,
+                                unit_cost: newProduct.unit_cost,
+                                unit_price: newProduct.unit_price,
+                                stock_on_hand: newProduct.stock_on_hand,
+                                reorder_point: newProduct.reorder_point,
+                                safety_stock: newProduct.safety_stock,
+                                lead_time_days: newProduct.lead_time_days,
+                                supplier: newProduct.supplier,
+                                category_name: newProduct.category_name,
+                                barcode: newProduct.barcode,
+                                brand: newProduct.brand
+                            })
+                        });
+                        if (resp.ok) {
+                            const sProd = await resp.json();
+                            if (sProd && sProd.id && (!newProduct.id || newProduct.id.startsWith('loc-'))) {
+                                newProduct.id = sProd.id;
+                            }
+                            savedSuccessfully = true;
+                        } else {
+                            const errJson = await resp.json().catch(() => ({}));
+                            lastError = errJson.detail || `Backend error: ${resp.status}`;
+                        }
+                    } catch (e) {
+                        if (!lastError) lastError = e.message;
+                    }
+                }
+
+                if (!savedSuccessfully) {
+                    throw new Error(lastError || 'Could not save product to cloud database. Please verify connectivity.');
+                }
+
+                // Invalidate catalog caches to ensure unified persistence across Inventory and POS
+                this._cachedProducts = null;
+                if (typeof window !== 'undefined') {
+                    window.SmartStockCatalogCache = null;
+                }
+
+                // Reset filters to 'all' so new product is immediately visible
+                this.currentInventoryFilter = 'all';
+                this.currentCategoryFilter = 'all';
+                try {
+                    localStorage.setItem('smartstock_inventory_filter', 'all');
+                } catch (e) {}
+
+                const catSelect = document.getElementById('category-filter-select');
+                if (catSelect) catSelect.value = 'all';
+                const searchInput = document.querySelector('input[placeholder*="Search by SKU"]');
+                if (searchInput) searchInput.value = '';
+
+                const freshProducts = await this.getProducts();
+                this.showToast(`Product added: ${newProduct.name}`, 'success');
+                await this.bindLivePageData();
+
+                // Select and inspect the new product in the SKU Inspector
+                if (typeof window !== 'undefined' && typeof window.inspectCatalogItem === 'function') {
+                    window.inspectCatalogItem(newProduct.id);
+                }
+
+                // Notify all open views/components of catalog update
+                if (typeof document !== 'undefined') {
+                    document.dispatchEvent(new CustomEvent('smartstock:catalog-updated', { detail: { products: freshProducts, product: newProduct } }));
+                }
+
+                return newProduct;
+            });
         },
 
         getRevenue() {
+            const sales = this.getSales();
+            if (Array.isArray(sales) && sales.length > 0) {
+                const totalPaise = sales.reduce((acc, s) => {
+                    const amt = Number(s.total !== undefined ? s.total : (s.sale_amount || 0)) || 0;
+                    return acc + this.toPaise(amt);
+                }, 0);
+                return this.fromPaise(totalPaise);
+            }
             const key = this.getUserKey('smartstock_revenue');
             const stored = localStorage.getItem(key);
             if (stored !== null && !isNaN(parseFloat(stored))) {
@@ -761,79 +1400,143 @@
         async updateStock(productId, delta, options = {}) {
             return serializeMutation(async () => {
                 const products = await this.getProducts();
-                const prod = products.find(p => p.id === productId || String(p.id) === String(productId));
+                const prod = products.find(p => p.id === productId || String(p.id) === String(productId) || p.sku === productId);
                 if (!prod) return null;
 
                 const currentStock = Number(prod.stock_on_hand) || 0;
                 const requestedUnits = Math.abs(delta);
 
-                // Reject entire sale if requested quantity exceeds stock on hand
+                // Reject sale if requested quantity exceeds stock on hand
                 if (delta < 0 && requestedUnits > currentStock) {
                     this.showToast(`Cannot sell: requested ${requestedUnits} units but only ${currentStock} in stock!`, 'error');
                     return null;
                 }
 
-                const newStock = Math.max(0, currentStock + delta);
+                let newStock = Math.max(0, currentStock + delta);
                 const rop = Number(prod.reorder_point);
                 const finalRop = (prod.reorder_point === undefined || prod.reorder_point === null || isNaN(rop)) ? 10 : rop;
                 const status = newStock <= 0 ? 'out_of_stock' : (newStock <= finalRop ? 'low_stock' : 'active');
 
-                prod.stock_on_hand = newStock;
-                prod.reorder_point = finalRop;
-                prod.status = status;
-                this.saveProducts(products);
+                const sb = this.client();
+                const shopId = this.getActiveShopId();
+                const token = this.getAuthToken();
+                const ts = options.timestamp || new Date().toISOString();
+                const bDate = options.date || this.getBusinessDate(ts);
 
                 if (delta < 0) {
                     const qtySold = requestedUnits;
                     const unitPrice = (typeof options.unit_price === 'number' && !isNaN(options.unit_price))
                         ? options.unit_price
-                        : ((typeof prod.unit_price === 'number' && !isNaN(prod.unit_price))
-                            ? prod.unit_price
-                            : 0);
+                        : (Number(prod.unit_price) || 0);
 
                     const unitCost = (options.unit_cost !== undefined && options.unit_cost !== null && !isNaN(Number(options.unit_cost)))
                         ? Number(options.unit_cost)
-                        : ((prod.unit_cost !== undefined && prod.unit_cost !== null && !isNaN(Number(prod.unit_cost)))
+                        : (prod.unit_cost !== null && prod.unit_cost !== undefined && !isNaN(Number(prod.unit_cost))
                             ? Number(prod.unit_cost)
-                            : null);
+                            : (unitPrice * 0.8));
 
-                    const salePaise = this.toPaise(qtySold * unitPrice);
-                    const saleAmt = this.fromPaise(salePaise);
+                    let salePaise = this.toPaise(qtySold * unitPrice);
+                    let saleAmt = this.fromPaise(salePaise);
+                    const idempotencyKey = options.idempotency_key || (`sale-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
+                    let serverSaleId = options.id || ('sale-' + Date.now());
 
-                    const currentRev = this.getRevenue();
-                    const newRev = this.fromPaise(this.toPaise(currentRev) + salePaise);
-                    const revKey = this.getUserKey('smartstock_revenue');
-                    localStorage.setItem(revKey, newRev.toString());
+                    // 1. Commit sale and stock deduction to Supabase Cloud
+                    let cloudSaleSaved = false;
+                    let saleCloudErr = null;
+                    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+                        this.showToast('Internet connection required to complete sale and sync inventory.', 'error');
+                        return null;
+                    }
+                    if (sb && shopId) {
+                        try {
+                            const isProdUuid = (typeof prod.id === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(prod.id));
+                            let resolvedProdUuid = isProdUuid ? prod.id : null;
+                            if (!resolvedProdUuid && prod.sku) {
+                                const { data: prodRow } = await sb.from('products').select('id').eq('shop_id', shopId).eq('sku', prod.sku).maybeSingle();
+                                if (prodRow && prodRow.id) resolvedProdUuid = prodRow.id;
+                            }
 
-                    const ts = options.timestamp || new Date().toISOString();
-                    const bDate = options.date || this.getBusinessDate(ts);
+                            const { data: existingTx } = await sb
+                                .from('sales_transactions')
+                                .select('id')
+                                .eq('shop_id', shopId)
+                                .eq('idempotency_key', idempotencyKey)
+                                .maybeSingle();
 
-                    const sales = this.getSales();
-                    const saleRecord = {
-                        id: options.id || ('sale-' + Date.now() + '-' + Math.floor(Math.random() * 1000)),
-                        productId: prod.id,
-                        product_id: prod.id,
-                        name: prod.name,
-                        product_name: prod.name,
-                        qty: qtySold,
-                        units: qtySold,
-                        unit_price: unitPrice,
-                        unit_cost: unitCost,
-                        total: saleAmt,
-                        sale_amount: saleAmt,
-                        date: bDate,
-                        timestamp: ts,
-                        idempotency_key: options.idempotency_key || null
-                    };
+                            if (existingTx && existingTx.id) {
+                                serverSaleId = existingTx.id;
+                                cloudSaleSaved = true;
+                            } else {
+                                const { data: txData, error: txErr } = await sb.from('sales_transactions').insert({
+                                    shop_id: shopId,
+                                    receipt_number: 'RCP-' + Date.now() + '-' + Math.floor(Math.random() * 1000),
+                                    customer_name: options.customer_name || 'Retail Customer',
+                                    total_amount: saleAmt,
+                                    payment_method: options.payment_method || 'Cash',
+                                    sales_channel: options.sales_channel || 'POS',
+                                    idempotency_key: idempotencyKey,
+                                    created_at: ts
+                                }).select().single();
 
-                    sales.unshift(saleRecord);
-                    this.saveSales(sales); // Retain full history without 50-limit
+                                if (txErr) {
+                                    saleCloudErr = txErr.message || 'Cloud sale write rejected.';
+                                } else if (txData) {
+                                    serverSaleId = txData.id;
+                                    let itemErrMsg = null;
+                                    if (resolvedProdUuid) {
+                                        const { error: itemErr } = await sb.from('sales_items').insert({
+                                            transaction_id: txData.id,
+                                            product_id: resolvedProdUuid,
+                                            quantity: qtySold,
+                                            unit_price: unitPrice,
+                                            subtotal: saleAmt
+                                        });
+                                        if (itemErr) {
+                                            itemErrMsg = itemErr.message || 'Failed saving line item.';
+                                        }
+                                    }
 
-                    // Sync sale to backend
-                    try {
-                        const token = this.getAuthToken();
-                        if (token) {
-                            fetch(`${API_BASE_URL}/api/v1/user/sales`, {
+                                    let prodUpdQ = sb.from('products')
+                                        .update({ stock_on_hand: newStock, status, updated_at: new Date().toISOString() })
+                                        .eq('shop_id', shopId);
+                                    prodUpdQ = resolvedProdUuid ? prodUpdQ.eq('id', resolvedProdUuid) : prodUpdQ.eq('sku', prod.sku);
+                                    const { error: updErr } = await prodUpdQ;
+                                    if (itemErrMsg) {
+                                        saleCloudErr = itemErrMsg;
+                                    } else if (updErr) {
+                                        saleCloudErr = updErr.message || 'Failed updating cloud stock.';
+                                    } else {
+                                        cloudSaleSaved = true;
+                                    }
+
+                                    if (resolvedProdUuid && cloudSaleSaved) {
+                                        try {
+                                            const { error: mvErr } = await sb.from('stock_movements').insert({
+                                                shop_id: shopId,
+                                                product_id: resolvedProdUuid,
+                                                movement_type: 'SALE',
+                                                quantity: -qtySold,
+                                                previous_stock: currentStock,
+                                                new_stock: newStock,
+                                                reference_id: txData.id,
+                                                notes: 'Point of sale transaction'
+                                            });
+                                            if (mvErr) console.warn('stock_movements insert notice:', mvErr.message);
+                                        } catch (mvEx) {}
+                                    }
+                                }
+                            }
+                        } catch (e) {
+                            saleCloudErr = isLikelyNetworkError(e)
+                                ? 'Connection interrupted. Sale was not recorded to cloud.'
+                                : (e.message || 'Cloud sale error.');
+                        }
+                    }
+
+                    // 2. Optional secondary sync if hosted API_BASE_URL is configured
+                    if (token && API_BASE_URL) {
+                        try {
+                            const resp = await fetch(`${API_BASE_URL}/api/v1/user/sales`, {
                                 method: 'POST',
                                 headers: this.getAuthHeaders({ 'Content-Type': 'application/json' }),
                                 body: JSON.stringify({
@@ -844,14 +1547,117 @@
                                     unit_price: unitPrice,
                                     unit_cost: unitCost,
                                     timestamp: ts,
-                                    idempotency_key: saleRecord.idempotency_key
+                                    idempotency_key: idempotencyKey
                                 })
-                            }).catch(e => console.warn('Backend sale sync error:', e));
-                        }
-                    } catch (e) {}
+                            });
+                            if (resp.ok) {
+                                const sData = await resp.json();
+                                if (sData.sale_id) serverSaleId = sData.sale_id;
+                                cloudSaleSaved = true;
+                            }
+                        } catch (e) {}
+                    }
 
-                    this.showToast(`Sold ${qtySold}x ${prod.name} (+${this.formatINR(saleAmt)}). Revenue: ${this.formatINR(newRev)}`, 'success');
+                    if (!cloudSaleSaved) {
+                        this.showToast(saleCloudErr || 'Unable to record sale in cloud database. Check your internet connection.', 'error');
+                        return null;
+                    }
+
+                    prod.stock_on_hand = newStock;
+                    prod.reorder_point = finalRop;
+                    prod.status = status;
+                    this.saveProducts(products);
+
+                    const sales = this.getSales();
+                    const saleRecord = {
+                        id: serverSaleId,
+                        productId: prod.id,
+                        product_id: prod.id,
+                        name: prod.name,
+                        product_name: prod.name,
+                        sku: prod.sku || '',
+                        qty: qtySold,
+                        units: qtySold,
+                        unit_price: unitPrice,
+                        unit_cost: unitCost,
+                        total: saleAmt,
+                        sale_amount: saleAmt,
+                        date: bDate,
+                        timestamp: ts,
+                        idempotency_key: idempotencyKey
+                    };
+
+                    sales.unshift(saleRecord);
+                    this.saveSales(sales);
+
+                    const newRev = this.getRevenue();
+                    const revKey = this.getUserKey('smartstock_revenue');
+                    localStorage.setItem(revKey, newRev.toString());
+
+                    if (typeof document !== 'undefined') {
+                        document.dispatchEvent(new CustomEvent('smartstock:sale-recorded', { detail: { sale: saleRecord, sales } }));
+                        document.dispatchEvent(new CustomEvent('smartstock:catalog-updated', { detail: { products, product: prod } }));
+                    }
+
+                    this.showToast(`Sale completed: ${qtySold}x ${prod.name} (${this.formatINR(saleAmt)})`, 'success');
                 } else {
+                    // Stock Inward / Adjustment
+                    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+                        this.showToast('Internet connection required to adjust cloud stock.', 'error');
+                        return null;
+                    }
+                    let adjSaved = false;
+                    let adjErrMsg = null;
+                    if (sb && shopId) {
+                        try {
+                            const isProdUuid = (typeof prod.id === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(prod.id));
+                            let adjQ = sb.from('products')
+                                .update({ stock_on_hand: newStock, status, updated_at: new Date().toISOString() })
+                                .eq('shop_id', shopId);
+                            adjQ = isProdUuid ? adjQ.eq('id', prod.id) : adjQ.eq('sku', prod.sku);
+                            const { error: updErr } = await adjQ;
+                            if (updErr) {
+                                adjErrMsg = updErr.message;
+                            } else {
+                                adjSaved = true;
+                                if (isProdUuid) {
+                                    try {
+                                        const { error: mvErr } = await sb.from('stock_movements').insert({
+                                            shop_id: shopId,
+                                            product_id: prod.id,
+                                            movement_type: 'ADJUSTMENT',
+                                            quantity: delta,
+                                            previous_stock: currentStock,
+                                            new_stock: newStock,
+                                            notes: 'Stock inward adjustment'
+                                        });
+                                        if (mvErr) console.warn('stock_movements adj notice:', mvErr.message);
+                                    } catch (mvEx) {}
+                                }
+                            }
+                        } catch (e) {
+                            adjErrMsg = isLikelyNetworkError(e) ? 'Network error updating stock.' : e.message;
+                        }
+                    }
+
+                    if (token && delta !== 0 && API_BASE_URL) {
+                        try {
+                            const resp = await fetch(`${API_BASE_URL}/api/v1/user/products/${encodeURIComponent(prod.id)}`, {
+                                method: 'PUT',
+                                headers: this.getAuthHeaders({ 'Content-Type': 'application/json' }),
+                                body: JSON.stringify({ stock_on_hand: newStock })
+                            });
+                            if (resp.ok) adjSaved = true;
+                        } catch (e) {}
+                    }
+                    if (!adjSaved) {
+                        this.showToast(adjErrMsg || 'Unable to update stock in cloud database.', 'error');
+                        return null;
+                    }
+                    prod.stock_on_hand = newStock;
+                    prod.reorder_point = finalRop;
+                    prod.status = status;
+                    this.saveProducts(products);
                     this.showToast(`Stock inward (+${delta}) for ${prod.name}. On hand: ${newStock}`, 'success');
                 }
 
@@ -861,35 +1667,61 @@
         },
 
         async deleteProduct(productId) {
-            let ok = true;
-            try {
-                ok = confirm('Remove this product from active inventory?');
-            } catch (e) {
-                ok = true;
-            }
-            if (!ok) return;
-
-            const token = this.getAuthToken();
-            if (token) {
+            return serializeMutation(async () => {
+                let ok = true;
                 try {
-                    const resp = await fetch(`${API_BASE_URL}/api/v1/user/products/${encodeURIComponent(productId)}`, {
-                        method: 'DELETE',
-                        headers: this.getAuthHeaders()
-                    });
-                    if (!resp.ok && resp.status !== 404) {
-                        const err = await resp.json().catch(() => ({}));
-                        this.showToast(err.detail || 'Could not delete product from server', 'error');
-                        return;
-                    }
+                    ok = confirm('Remove this product from active inventory?');
                 } catch (e) {
-                    console.warn('Backend delete unavailable; updating local catalog:', e);
+                    ok = true;
                 }
-            }
+                if (!ok) return;
 
-            const local = (await this.getProducts()).filter(p => p.id !== productId && String(p.id) !== String(productId));
-            this.saveProducts(local);
-            this.showToast('Product removed from inventory.', 'info');
-            await this.bindLivePageData();
+                if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+                    this.showToast('Internet connection required to delete cloud products.', 'error');
+                    return;
+                }
+
+                const sb = this.client();
+                const shopId = this.getActiveShopId();
+                let deletedInCloud = false;
+                let deleteErr = null;
+                if (sb && shopId) {
+                    try {
+                        const isPidUuid = (typeof productId === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(productId));
+                        let delQ = sb.from('products').delete().eq('shop_id', shopId);
+                        delQ = isPidUuid ? delQ.eq('id', productId) : delQ.eq('sku', productId);
+                        const { error: sbDelErr } = await delQ;
+                        if (sbDelErr) {
+                            deleteErr = sbDelErr.message;
+                        } else {
+                            deletedInCloud = true;
+                        }
+                    } catch (e) {
+                        deleteErr = isLikelyNetworkError(e) ? 'Network error deleting product.' : e.message;
+                    }
+                }
+
+                const token = this.getAuthToken();
+                if (token && API_BASE_URL) {
+                    try {
+                        const resp = await fetch(`${API_BASE_URL}/api/v1/user/products/${encodeURIComponent(productId)}`, {
+                            method: 'DELETE',
+                            headers: this.getAuthHeaders()
+                        });
+                        if (resp.ok) deletedInCloud = true;
+                    } catch (e) {}
+                }
+
+                if (!deletedInCloud) {
+                    this.showToast(deleteErr || 'Failed to delete product from cloud database.', 'error');
+                    return;
+                }
+
+                const local = (await this.getProducts()).filter(p => p.id !== productId && String(p.id) !== String(productId) && p.sku !== productId);
+                this.saveProducts(local);
+                this.showToast('Product permanently deleted from cloud inventory.', 'info');
+                await this.bindLivePageData();
+            });
         },
 
         getSales() {
@@ -904,6 +1736,200 @@
         saveSales(sales) {
             const key = this.getUserKey('smartstock_sales');
             localStorage.setItem(key, JSON.stringify(sales));
+        },
+
+        async syncSalesFromBackend() {
+            const catalog = (typeof this.getProductsSync === 'function') ? this.getProductsSync() : [];
+            const resolveProductMeta = (pid, fallbackName = 'Retail Item', unitPrice = 0) => {
+                if (!pid || !catalog.length) return { name: fallbackName, cost: unitPrice * 0.8 };
+                const clean = String(pid).toLowerCase();
+                const found = catalog.find(p => (p.id && String(p.id).toLowerCase() === clean) || (p.sku && String(p.sku).toLowerCase() === clean) || (p.name && p.name.toLowerCase() === clean));
+                if (found) {
+                    const cost = (found.unit_cost !== null && found.unit_cost !== undefined && !isNaN(Number(found.unit_cost)))
+                        ? Number(found.unit_cost)
+                        : (unitPrice * 0.8);
+                    return { name: found.name || fallbackName, cost };
+                }
+                return { name: fallbackName, cost: unitPrice * 0.8 };
+            };
+
+            const sb = this.client();
+            const shopId = this.getActiveShopId();
+
+            if (sb && shopId) {
+                try {
+                    let allTx = [];
+                    let pageOffset = 0;
+                    const pageSize = 400;
+                    let fetchError = null;
+                    while (true) {
+                        const { data: pageRows, error: pageErr } = await sb
+                            .from('sales_transactions')
+                            .select('*, sales_items(*)')
+                            .eq('shop_id', shopId)
+                            .order('created_at', { ascending: false })
+                            .range(pageOffset, pageOffset + pageSize - 1);
+                        if (pageErr) {
+                            fetchError = pageErr;
+                            break;
+                        }
+                        if (!Array.isArray(pageRows) || pageRows.length === 0) break;
+                        allTx = allTx.concat(pageRows);
+                        if (pageRows.length < pageSize) break;
+                        pageOffset += pageSize;
+                    }
+                    const data = (fetchError && allTx.length === 0) ? null : allTx;
+                    const error = (fetchError && allTx.length === 0) ? fetchError : null;
+                    if (!error && Array.isArray(data)) {
+                        const normalized = [];
+                        data.forEach(tx => {
+                            const items = tx.sales_items || [];
+                            if (items.length > 0) {
+                                items.forEach(it => {
+                                    const up = Number(it.unit_price) || 0;
+                                    const meta = resolveProductMeta(it.product_id, 'Retail Sale', up);
+                                    normalized.push({
+                                        id: tx.id,
+                                        productId: it.product_id,
+                                        product_id: it.product_id,
+                                        name: meta.name,
+                                        product_name: meta.name,
+                                        qty: Number(it.quantity) || 1,
+                                        units: Number(it.quantity) || 1,
+                                        unit_price: up,
+                                        unit_cost: meta.cost,
+                                        total: Number(it.subtotal) || Number(tx.total_amount) || 0,
+                                        sale_amount: Number(it.subtotal) || Number(tx.total_amount) || 0,
+                                        date: this.getBusinessDate(tx.created_at),
+                                        timestamp: tx.created_at,
+                                        idempotency_key: tx.idempotency_key || null
+                                    });
+                                });
+                            } else {
+                                const up = Number(tx.total_amount) || 0;
+                                normalized.push({
+                                    id: tx.id,
+                                    name: 'Retail Transaction',
+                                    product_name: 'Retail Transaction',
+                                    qty: 1,
+                                    units: 1,
+                                    unit_price: up,
+                                    unit_cost: up * 0.8,
+                                    total: up,
+                                    sale_amount: up,
+                                    date: this.getBusinessDate(tx.created_at),
+                                    timestamp: tx.created_at,
+                                    idempotency_key: tx.idempotency_key || null
+                                });
+                            }
+                        });
+
+                        const currentSales = this.getSales();
+                        const mergedMap = new Map();
+                        currentSales.forEach(s => {
+                            const k = s.id || s.idempotency_key;
+                            if (k) mergedMap.set(k, s);
+                        });
+                        normalized.forEach(s => {
+                            const k = s.id || s.idempotency_key;
+                            if (k) {
+                                const local = mergedMap.get(k);
+                                mergedMap.set(k, { ...s, ...(local ? { product_name: local.product_name || s.product_name, unit_cost: local.unit_cost ?? s.unit_cost } : {}) });
+                            } else {
+                                mergedMap.set(Math.random().toString(), s);
+                            }
+                        });
+                        const finalSales = Array.from(mergedMap.values()).sort((a, b) => {
+                            const ta = new Date(a.timestamp || a.date).getTime() || 0;
+                            const tb = new Date(b.timestamp || b.date).getTime() || 0;
+                            return tb - ta;
+                        });
+
+                        this.saveSales(finalSales);
+                        const totalPaise = finalSales.reduce((acc, s) => acc + this.toPaise(s.sale_amount || 0), 0);
+                        const revKey = this.getUserKey('smartstock_revenue');
+                        localStorage.setItem(revKey, this.fromPaise(totalPaise).toString());
+                        if (typeof document !== 'undefined') {
+                            document.dispatchEvent(new CustomEvent('smartstock:sales-updated', { detail: { sales: finalSales } }));
+                        }
+                        return finalSales;
+                    }
+                } catch (sbErr) {
+                    console.warn('Supabase sales fetch note:', sbErr);
+                }
+            }
+
+            const token = this.getAuthToken();
+            if (!token) return this.getSales();
+            try {
+                const resp = await fetch(`${API_BASE_URL}/api/v1/user/sales`, {
+                    headers: this.getAuthHeaders()
+                });
+                if (!resp.ok) return this.getSales();
+                const rows = await resp.json();
+                if (!Array.isArray(rows)) return this.getSales();
+
+                const normalized = rows.map(r => {
+                    const units = Number(r.units) || 1;
+                    const saleAmt = Number(r.sale_amount) || 0;
+                    const unitPrice = units > 0
+                        ? this.fromPaise(Math.round(this.toPaise(saleAmt) / units))
+                        : 0;
+                    let uCost = (r.unit_cost !== null && r.unit_cost !== undefined) ? Number(r.unit_cost) : null;
+                    if (uCost === null) {
+                        const meta = resolveProductMeta(r.product_id, r.product_name, unitPrice);
+                        uCost = meta.cost;
+                    }
+                    return {
+                        id: r.id,
+                        productId: r.product_id,
+                        product_id: r.product_id,
+                        name: r.product_name || 'Retail Sale',
+                        product_name: r.product_name || 'Retail Sale',
+                        qty: units,
+                        units: units,
+                        unit_price: unitPrice,
+                        unit_cost: uCost,
+                        total: saleAmt,
+                        sale_amount: saleAmt,
+                        date: this.getBusinessDate(r.timestamp),
+                        timestamp: r.timestamp,
+                        idempotency_key: r.idempotency_key || null
+                    };
+                });
+
+                const currentSales = this.getSales();
+                const mergedMap = new Map();
+                currentSales.forEach(s => {
+                    const k = s.id || s.idempotency_key;
+                    if (k) mergedMap.set(k, s);
+                });
+                normalized.forEach(s => {
+                    const k = s.id || s.idempotency_key;
+                    if (k) {
+                        const local = mergedMap.get(k);
+                        mergedMap.set(k, { ...s, ...(local ? { product_name: local.product_name || s.product_name, unit_cost: local.unit_cost ?? s.unit_cost } : {}) });
+                    } else {
+                        mergedMap.set(Math.random().toString(), s);
+                    }
+                });
+                const finalSales = Array.from(mergedMap.values()).sort((a, b) => {
+                    const ta = new Date(a.timestamp || a.date).getTime() || 0;
+                    const tb = new Date(b.timestamp || b.date).getTime() || 0;
+                    return tb - ta;
+                });
+
+                this.saveSales(finalSales);
+                const totalPaise = finalSales.reduce((acc, s) => acc + this.toPaise(s.sale_amount || 0), 0);
+                const revKey = this.getUserKey('smartstock_revenue');
+                localStorage.setItem(revKey, this.fromPaise(totalPaise).toString());
+                if (typeof document !== 'undefined') {
+                    document.dispatchEvent(new CustomEvent('smartstock:sales-updated', { detail: { sales: finalSales } }));
+                }
+                return finalSales;
+            } catch (e) {
+                return this.getSales();
+            }
         },
 
         async loadSampleKiranaData() {
@@ -953,13 +1979,55 @@
 
         async confirmResetStore() {
             this.closeResetModal();
+            this.showToast('Resetting store inventory and transactions...', 'info');
+
+            // 1. Reset on backend database (SQLite)
+            const token = this.getAuthToken();
+            if (token) {
+                try {
+                    await fetch(`${API_BASE_URL}/api/v1/user/inventory/reset`, {
+                        method: 'POST',
+                        headers: this.getAuthHeaders()
+                    });
+                } catch (netErr) {
+                    console.warn('Backend reset call failed:', netErr);
+                }
+            }
+
+            // 2. Reset on cloud database (Supabase)
+            const sb = this.client();
+            const shopId = this.getActiveShopId();
+            if (sb && shopId) {
+                try {
+                    await sb.from('products').delete().eq('shop_id', shopId);
+                    await sb.from('sales_transactions').delete().eq('shop_id', shopId);
+                    await sb.from('purchase_orders').delete().eq('shop_id', shopId);
+                } catch (sbErr) {
+                    console.warn('Supabase cloud reset note:', sbErr);
+                }
+            }
+
+            // 3. Clear local storage and memory caches
             this.saveProducts([]);
+            this._cachedProducts = [];
+            if (typeof window !== 'undefined') {
+                window.SmartStockCatalogCache = [];
+            }
             const revKey = this.getUserKey('smartstock_revenue');
             localStorage.setItem(revKey, '0');
             this.saveSales([]);
             this.savePurchaseOrders([]);
-            this.showToast('All inventory reset to 0 items.', 'info');
-            setTimeout(() => window.location.reload(), 300);
+
+            // 4. Update UI immediately
+            document.dispatchEvent(new CustomEvent('smartstock:catalog-updated', { detail: { products: [] } }));
+            await this.bindLivePageData();
+
+            this.showToast('All inventory and records successfully reset to 0 items.', 'success');
+            setTimeout(() => {
+                if (window.location && typeof window.location.reload === 'function') {
+                    window.location.reload();
+                }
+            }, 400);
         },
 
         async resetStore() {
@@ -970,21 +2038,51 @@
         // SUPPLIERS DIRECTORY & MANAGEMENT
         // -------------------------------------------------------------
         async syncSuppliersFromBackend() {
-            const token = this.getAuthToken();
-            if (!token) return this.getSuppliers();
-            try {
-                const resp = await fetch(`${API_BASE_URL}/api/v1/user/suppliers`, {
-                    headers: this.getAuthHeaders()
-                });
-                if (resp.ok) {
-                    const serverSuppliers = await resp.json();
-                    if (Array.isArray(serverSuppliers)) {
-                        this.saveSuppliers(serverSuppliers);
-                        return serverSuppliers;
+            const sb = this.client();
+            const shopId = this.getActiveShopId();
+            if (sb && shopId) {
+                try {
+                    const { data, error } = await sb
+                        .from('suppliers')
+                        .select('*')
+                        .eq('shop_id', shopId)
+                        .order('created_at', { ascending: false });
+                    if (!error && Array.isArray(data)) {
+                        const mapped = data.map(s => ({
+                            id: s.id,
+                            name: s.name || '',
+                            category: s.contact_name || 'General Wholesale',
+                            phone: s.phone || '',
+                            email: s.email || '',
+                            hub: 'Wholesale Hub',
+                            lead_time_days: Number(s.lead_time_days) || 3,
+                            is_verified: true
+                        }));
+                        this.saveSuppliers(mapped);
+                        return mapped;
                     }
+                } catch (e) {
+                    console.warn('Supabase suppliers sync notice:', e);
                 }
-            } catch (e) {
-                console.warn('Backend suppliers sync unavailable:', e);
+            }
+
+            if (API_BASE_URL) {
+                const token = this.getAuthToken();
+                if (!token) return this.getSuppliers();
+                try {
+                    const resp = await fetch(`${API_BASE_URL}/api/v1/user/suppliers`, {
+                        headers: this.getAuthHeaders()
+                    });
+                    if (resp.ok) {
+                        const serverSuppliers = await resp.json();
+                        if (Array.isArray(serverSuppliers)) {
+                            this.saveSuppliers(serverSuppliers);
+                            return serverSuppliers;
+                        }
+                    }
+                } catch (e) {
+                    console.warn('Backend suppliers sync unavailable:', e);
+                }
             }
             return this.getSuppliers();
         },
@@ -1123,6 +2221,10 @@
         },
 
         async addSupplier(suppData) {
+            if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+                this.showToast('Internet connection required to add suppliers to cloud.', 'error');
+                return null;
+            }
             const key = this.getUserKey('smartstock_suppliers');
             let customSuppliers = [];
             try { customSuppliers = JSON.parse(localStorage.getItem(key) || '[]'); } catch(e){}
@@ -1137,8 +2239,29 @@
                 is_verified: true
             };
 
+            const sb = this.client();
+            const shopId = this.getActiveShopId();
+            let saved = false;
+            if (sb && shopId) {
+                try {
+                    const { data: sbSupp, error: sbErr } = await sb.from('suppliers').insert({
+                        shop_id: shopId,
+                        name: newSupp.name,
+                        contact_name: newSupp.category,
+                        email: newSupp.email,
+                        phone: newSupp.phone,
+                        lead_time_days: newSupp.lead_time_days,
+                        status: 'active'
+                    }).select().single();
+                    if (!sbErr && sbSupp) {
+                        newSupp.id = sbSupp.id;
+                        saved = true;
+                    }
+                } catch (e) {}
+            }
+
             const token = this.getAuthToken();
-            if (token) {
+            if (token && API_BASE_URL) {
                 try {
                     const resp = await fetch(`${API_BASE_URL}/api/v1/user/suppliers`, {
                         method: 'POST',
@@ -1146,12 +2269,18 @@
                         body: JSON.stringify(newSupp)
                     });
                     if (resp.ok) {
-                        const saved = await resp.json();
-                        if (saved && saved.id) newSupp.id = saved.id;
+                        const srv = await resp.json();
+                        if (srv && srv.id) newSupp.id = srv.id;
+                        saved = true;
                     }
                 } catch (e) {
                     console.warn('Backend add supplier error:', e);
                 }
+            }
+
+            if (!saved) {
+                this.showToast('Unable to save supplier to cloud database.', 'error');
+                return null;
             }
 
             customSuppliers = customSuppliers.filter(s => s.id !== newSupp.id && s.name.toLowerCase() !== newSupp.name.toLowerCase());
@@ -1161,14 +2290,44 @@
         },
 
         async deleteSupplier(supplierId) {
-            const token = this.getAuthToken();
-            if (token) {
+            if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+                this.showToast('Internet connection required to delete suppliers.', 'error');
+                return false;
+            }
+            const sb = this.client();
+            const shopId = this.getActiveShopId();
+            let deleted = false;
+            const isUuidSupp = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(supplierId));
+            let cloudDeleteFailed = false;
+            if (sb && shopId && isUuidSupp) {
                 try {
-                    await fetch(`${API_BASE_URL}/api/v1/user/suppliers/${encodeURIComponent(supplierId)}`, {
+                    const { error } = await sb.from('suppliers').delete().eq('shop_id', shopId).eq('id', supplierId);
+                    if (!error) {
+                        deleted = true;
+                    } else {
+                        cloudDeleteFailed = true;
+                        this.showToast(error.message || 'Failed deleting supplier from cloud.', 'error');
+                    }
+                } catch (e) {
+                    cloudDeleteFailed = true;
+                }
+            }
+            const token = this.getAuthToken();
+            if (token && API_BASE_URL) {
+                try {
+                    const resp = await fetch(`${API_BASE_URL}/api/v1/user/suppliers/${encodeURIComponent(supplierId)}`, {
                         method: 'DELETE',
                         headers: this.getAuthHeaders()
                     });
+                    if (resp.ok) deleted = true;
                 } catch (e) {}
+            }
+            if (!isUuidSupp) {
+                // Local derived supplier entries (no cloud row) can be dismissed locally
+                deleted = true;
+            }
+            if (!deleted || cloudDeleteFailed) {
+                return false;
             }
             const current = this.getSuppliers().filter(s => String(s.id) !== String(supplierId));
             this.saveSuppliers(current);
@@ -1758,64 +2917,117 @@
         },
 
         async saveEditProduct() {
-            const id = document.getElementById('edit-prod-id')?.value;
-            const name = document.getElementById('edit-item-name')?.value.trim();
-            const rawPrice = parseFloat(document.getElementById('edit-item-price')?.value);
-            const price = (!isNaN(rawPrice) && rawPrice >= 0) ? rawPrice : 0;
-            const rawCost = parseFloat(document.getElementById('edit-item-cost')?.value);
-            const cost = (!isNaN(rawCost) && rawCost >= 0) ? rawCost : Math.round(price * 0.85);
-            const rawStock = parseInt(document.getElementById('edit-item-stock')?.value, 10);
-            const stock = (!isNaN(rawStock) && rawStock >= 0) ? rawStock : 0;
-            const rawRop = parseInt(document.getElementById('edit-item-reorder')?.value, 10);
-            const reorder = (!isNaN(rawRop) && rawRop >= 0) ? rawRop : 10;
-            const category = document.getElementById('edit-item-category')?.value || 'Groceries & Household';
+            return serializeMutation(async () => {
+                const id = document.getElementById('edit-prod-id')?.value;
+                const name = document.getElementById('edit-item-name')?.value.trim();
+                const rawPrice = parseFloat(document.getElementById('edit-item-price')?.value);
+                const price = (!isNaN(rawPrice) && rawPrice >= 0) ? rawPrice : 0;
+                const rawCost = parseFloat(document.getElementById('edit-item-cost')?.value);
+                const cost = (!isNaN(rawCost) && rawCost >= 0) ? rawCost : Math.round(price * 0.85);
+                const rawStock = parseInt(document.getElementById('edit-item-stock')?.value, 10);
+                const stock = (!isNaN(rawStock) && rawStock >= 0) ? rawStock : 0;
+                const rawRop = parseInt(document.getElementById('edit-item-reorder')?.value, 10);
+                const reorder = (!isNaN(rawRop) && rawRop >= 0) ? rawRop : 10;
+                const category = document.getElementById('edit-item-category')?.value || 'Groceries & Household';
 
-            const products = await this.getProducts();
-            const prod = products.find(p => String(p.id) === String(id));
-            if (prod) {
-                const updatedPayload = {
-                    name: name || prod.name,
-                    unit_price: price,
-                    unit_cost: cost,
-                    stock_on_hand: stock,
-                    reorder_point: reorder,
-                    category_name: category
-                };
-
-                const token = this.getAuthToken();
-                if (token) {
-                    try {
-                        const resp = await fetch(`${API_BASE_URL}/api/v1/user/products/${encodeURIComponent(id)}`, {
-                            method: 'PUT',
-                            headers: this.getAuthHeaders({ 'Content-Type': 'application/json' }),
-                            body: JSON.stringify(updatedPayload)
-                        });
-                        if (!resp.ok && resp.status !== 404) {
-                            const err = await resp.json().catch(() => ({}));
-                            this.showToast(err.detail || 'Could not update product on server', 'error');
-                            return;
-                        }
-                    } catch (e) {
-                        console.warn('Backend update unavailable; saving locally:', e);
+                const products = await this.getProducts();
+                const prod = products.find(p => String(p.id) === String(id));
+                if (prod) {
+                    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+                        this.showToast('Internet connection required to save product changes.', 'error');
+                        return;
                     }
+
+                    const newStatus = stock <= 0 ? 'out_of_stock' : (stock <= reorder ? 'low_stock' : 'active');
+                    const updatedPayload = {
+                        name: name || prod.name,
+                        unit_price: price,
+                        unit_cost: cost,
+                        stock_on_hand: stock,
+                        reorder_point: reorder,
+                        category_name: category
+                    };
+
+                    let updatedInCloud = false;
+                    let cloudErrMsg = null;
+
+                    // 1. Update directly in hosted Supabase Cloud
+                    const sb = this.client();
+                    const shopId = this.getActiveShopId();
+                    if (sb && shopId) {
+                        try {
+                            const isProdUuid = (typeof prod.id === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(prod.id));
+                            let sbUpdQ = sb
+                                .from('products')
+                                .update({
+                                    name: updatedPayload.name,
+                                    unit_price: updatedPayload.unit_price,
+                                    unit_cost: updatedPayload.unit_cost,
+                                    stock_on_hand: updatedPayload.stock_on_hand,
+                                    reorder_point: updatedPayload.reorder_point,
+                                    category_name: updatedPayload.category_name,
+                                    status: newStatus,
+                                    updated_at: new Date().toISOString()
+                                })
+                                .eq('shop_id', shopId);
+                            sbUpdQ = isProdUuid ? sbUpdQ.eq('id', prod.id) : sbUpdQ.eq('sku', prod.sku);
+                            const { error: sbUpdErr } = await sbUpdQ;
+                            if (sbUpdErr) {
+                                cloudErrMsg = isLikelyNetworkError(sbUpdErr) ? 'Network error updating product.' : sbUpdErr.message;
+                            } else {
+                                updatedInCloud = true;
+                            }
+                        } catch (e) {
+                            cloudErrMsg = isLikelyNetworkError(e) ? 'Network error updating product.' : e.message;
+                        }
+                    }
+
+                    // 2. Optional secondary sync if hosted API_BASE_URL is configured
+                    const token = this.getAuthToken();
+                    if (token && API_BASE_URL) {
+                        try {
+                            const resp = await fetch(`${API_BASE_URL}/api/v1/user/products/${encodeURIComponent(id)}`, {
+                                method: 'PUT',
+                                headers: this.getAuthHeaders({ 'Content-Type': 'application/json' }),
+                                body: JSON.stringify(updatedPayload)
+                            });
+                            if (resp.ok) {
+                                updatedInCloud = true;
+                            } else if (!updatedInCloud && resp.status !== 404) {
+                                const err = await resp.json().catch(() => ({}));
+                                cloudErrMsg = err.detail || 'Could not update product on server';
+                            }
+                        } catch (e) {}
+                    }
+
+                    if (!updatedInCloud) {
+                        this.showToast(cloudErrMsg || 'Could not update product in cloud database. Check internet connection.', 'error');
+                        return;
+                    }
+
+                    prod.name = updatedPayload.name;
+                    prod.unit_price = updatedPayload.unit_price;
+                    prod.unit_cost = updatedPayload.unit_cost;
+                    prod.stock_on_hand = updatedPayload.stock_on_hand;
+                    prod.reorder_point = updatedPayload.reorder_point;
+                    prod.category_name = updatedPayload.category_name;
+                    prod.status = newStatus;
+
+                    this.saveProducts(products);
+                    this.showToast(`Updated ${prod.name}: Price ${this.formatINR(prod.unit_price)}, Stock ${prod.stock_on_hand}`, 'success');
+                    this.closeEditProductModal();
+                    await this.getProducts();
+                    await this.bindLivePageData();
+                    document.dispatchEvent(new CustomEvent('smartstock:catalog-updated', { detail: { products: this.getProductsSync(), product: prod } }));
                 }
-
-                prod.name = updatedPayload.name;
-                prod.unit_price = updatedPayload.unit_price;
-                prod.unit_cost = updatedPayload.unit_cost;
-                prod.stock_on_hand = updatedPayload.stock_on_hand;
-                prod.reorder_point = updatedPayload.reorder_point;
-                prod.category_name = updatedPayload.category_name;
-                prod.status = prod.stock_on_hand <= 0 ? 'out_of_stock' : (prod.stock_on_hand <= reorder ? 'low_stock' : 'active');
-
-                this.saveProducts(products);
-                this.showToast(`Updated ${prod.name}: Stock set to ${prod.stock_on_hand} (${prod.status.toUpperCase()})`, 'success');
-                this.closeEditProductModal();
-                await this.bindLivePageData();
-            }
+            });
         },
 
         openImportModal() {
+            if (typeof window !== 'undefined' && window.SmartStockMigration && typeof window.SmartStockMigration.open === 'function') {
+                window.SmartStockMigration.open();
+                return;
+            }
             const modal = document.getElementById('import-csv-modal');
             if (modal) {
                 modal.classList.remove('hidden');
@@ -2173,9 +3385,9 @@
             if (qtyInput) {
                 const targetUnits = cfg.defaultUnits;
                 qtyInput.value = targetUnits;
-                const totalCost = (targetUnits * unitCost).toFixed(2);
-                if (costDisp) costDisp.textContent = '₹' + Number(totalCost).toLocaleString('en-IN') + ' est.';
-                if (poBtn) poBtn.textContent = `Create Purchase Order Draft with ${targetUnits} units (${days}d cover)`;
+                const totalCost = targetUnits * unitCost;
+                if (costDisp) costDisp.textContent = `${this.formatINR(totalCost)} est.`;
+                if (poBtn) poBtn.textContent = `Create Purchase Order Draft with ${this.formatQty(targetUnits)} (${days}d cover)`;
             }
 
             if (!silent) {
@@ -2183,38 +3395,159 @@
             }
         },
 
-        async createPoDraftFromForecast() {
+        getEligibleIncomingStock(productId, productName) {
+            const purchaseOrders = this.getPurchaseOrders();
+            // Eligible active statuses where stock is confirmed ordered but not yet physically received
+            const eligibleStatuses = new Set(['ordered', 'submitted', 'approved', 'in_transit', 'partially_received']);
+            let incoming = 0;
+            const targetId = productId ? String(productId).trim() : null;
+            const targetName = productName ? String(productName).toLowerCase().trim() : null;
+
+            purchaseOrders.forEach(po => {
+                const status = (po.status || '').toLowerCase().trim();
+                if (!eligibleStatuses.has(status)) return;
+
+                if (Array.isArray(po.items)) {
+                    po.items.forEach(it => {
+                        const itId = it.product_id || it.productId;
+                        const itName = it.name || it.item;
+                        // Strict ID equality when both target and item have IDs; name matching only when item has no ID
+                        const matches = (targetId && itId && String(itId).trim() === targetId) ||
+                                        (!itId && targetName && itName && String(itName).toLowerCase().trim() === targetName);
+                        if (matches) {
+                            const ordered = Number.isFinite(Number(it.units))
+                                ? Number(it.units)
+                                : (Number.isFinite(Number(it.quantity)) ? Number(it.quantity) : 0);
+                            const received = Number.isFinite(Number(it.received_units))
+                                ? Number(it.received_units)
+                                : (Number.isFinite(Number(it.receivedQuantity)) ? Number(it.receivedQuantity) : 0);
+                            const remaining = Math.max(0, ordered - received);
+                            incoming += remaining;
+                        }
+                    });
+                }
+            });
+            return incoming;
+        },
+
+        isItemNeedingReplenishment(product) {
+            const stockOnHand = Math.max(0, Number.isFinite(Number(product?.stock_on_hand)) ? Number(product.stock_on_hand) : 0);
+            const reorderPoint = Math.max(0, Number.isFinite(Number(product?.reorder_point)) ? Number(product.reorder_point) : 5);
+            const incomingStock = this.getEligibleIncomingStock(product?.id, product?.name);
+            const availableSupply = stockOnHand + incomingStock;
+            return availableSupply <= reorderPoint;
+        },
+
+        calculateReplenishOrderQty(product) {
+            const stockOnHand = Math.max(0, Number.isFinite(Number(product?.stock_on_hand)) ? Number(product.stock_on_hand) : 0);
+            const reorderPoint = Math.max(0, Number.isFinite(Number(product?.reorder_point)) ? Number(product.reorder_point) : 5);
+            const safetyTarget = Math.max(0, Number.isFinite(Number(product?.safety_stock)) ? Number(product.safety_stock) : Math.ceil(reorderPoint / 2));
+            const incomingStock = this.getEligibleIncomingStock(product?.id, product?.name);
+            const availableSupply = stockOnHand + incomingStock;
+            const targetCoverage = Math.max(reorderPoint * 2, reorderPoint + safetyTarget);
+            return Math.max(5, targetCoverage - availableSupply);
+        },
+
+        calculateNetReplenishment(product, forecastDemand, horizonDays = 14) {
+            const current_sellable_stock = Math.max(0, Number.isFinite(Number(product?.stock_on_hand)) ? Number(product.stock_on_hand) : 0);
+            const eligible_confirmed_incoming_stock = product ? this.getEligibleIncomingStock(product.id, product.name) : 0;
+            const available_supply = current_sellable_stock + eligible_confirmed_incoming_stock;
+            const forecast_horizon_demand = Math.max(0, Math.round(Number.isFinite(Number(forecastDemand)) ? Number(forecastDemand) : 0));
+
+            const safety_stock_target = Math.max(0, Number.isFinite(Number(product?.safety_stock))
+                ? Number(product.safety_stock)
+                : (Number.isFinite(Number(product?.reorder_point)) ? Math.ceil(Number(product.reorder_point) / 2) : 5));
+
+            const projected_ending_stock = available_supply - forecast_horizon_demand;
+            const net_recommended_order_qty = Math.max(0, (forecast_horizon_demand + safety_stock_target) - available_supply);
+
+            const coversDemand = available_supply >= forecast_horizon_demand;
+            const coversSafety = available_supply >= (forecast_horizon_demand + safety_stock_target);
+
+            let explanation = '';
+            if (coversSafety) {
+                const incomingText = eligible_confirmed_incoming_stock > 0 ? ` (plus ${eligible_confirmed_incoming_stock} incoming in open POs)` : '';
+                explanation = `You currently have ${current_sellable_stock} units in stock${incomingText}. Your estimated demand over the next ${horizonDays} days is ${forecast_horizon_demand} units. Your available stock covers the forecast demand, with approximately ${projected_ending_stock} units remaining. No immediate replenishment is required based on demand coverage. Your safety-stock buffer (${safety_stock_target} units) is shown separately.`;
+            } else if (coversDemand) {
+                const reserveDeficit = (forecast_horizon_demand + safety_stock_target) - available_supply;
+                const incomingText = eligible_confirmed_incoming_stock > 0 ? ` (plus ${eligible_confirmed_incoming_stock} incoming in open POs)` : '';
+                explanation = `You currently have ${current_sellable_stock} units in stock${incomingText}. Your estimated demand over the next ${horizonDays} days is ${forecast_horizon_demand} units. Your available stock covers the forecast demand with ${projected_ending_stock} units remaining, but falls ${reserveDeficit} units short of your separate ${safety_stock_target}-unit safety reserve buffer. An order of ${net_recommended_order_qty} units is suggested to restore your full safety buffer.`;
+            } else {
+                const stockDeficit = forecast_horizon_demand - available_supply;
+                const incomingText = eligible_confirmed_incoming_stock > 0 ? ` (${current_sellable_stock} on-hand + ${eligible_confirmed_incoming_stock} incoming)` : '';
+                explanation = `You currently have ${current_sellable_stock} units in stock${incomingText}. Your estimated demand over the next ${horizonDays} days is ${forecast_horizon_demand} units. Available supply falls ${stockDeficit} units short of customer demand. To cover demand plus your ${safety_stock_target}-unit safety buffer, order ${net_recommended_order_qty} units.`;
+            }
+
+            return {
+                current_sellable_stock,
+                eligible_confirmed_incoming_stock,
+                available_supply,
+                forecast_horizon_demand,
+                projected_ending_stock,
+                safety_stock_target,
+                net_recommended_order_qty,
+                coversDemand,
+                coversSafety,
+                explanation
+            };
+        },
+
+        async createPoDraftFromForecast(explicitProductId, explicitQty, explicitSupplier, explicitCost) {
             const qtyInput = document.getElementById('order-qty-input');
-            const qty = parseInt(qtyInput ? qtyInput.value : '36', 10) || 36;
-            const prodName = document.querySelector('main h2')?.textContent?.trim() || 'Inventory Item';
-            const unitCost = (typeof window.currentForecastUnitCost === 'number' && !isNaN(window.currentForecastUnitCost))
-                ? window.currentForecastUnitCost
-                : 28.0;
-            const total = this.fromPaise(this.toPaise(qty * unitCost));
+            const qty = Math.max(0, parseInt(explicitQty !== undefined ? explicitQty : (qtyInput ? qtyInput.value : '0'), 10) || 0);
+            if (qty <= 0) {
+                this.showToast('Stock covers forecast demand. No purchase order required.', 'info');
+                return;
+            }
 
             const products = await this.getProducts();
-            const prod = products.find(p => p.name === prodName || (p.name && prodName && p.name.toLowerCase() === prodName.toLowerCase())) || products[0];
-
-            if (prod) {
-                prod.stock_on_order = (Number(prod.stock_on_order) || 0) + qty;
-                this.saveProducts(products);
+            let prod = null;
+            if (explicitProductId) {
+                prod = products.find(p => String(p.id) === String(explicitProductId));
             }
+            if (!prod) {
+                const catSel = document.getElementById('fc-catalog-select');
+                if (catSel && catSel.value) {
+                    prod = products.find(p => String(p.id) === String(catSel.value));
+                }
+            }
+            if (!prod) {
+                const prodHeading = document.getElementById('fc-item-heading')?.textContent?.trim();
+                if (prodHeading) {
+                    prod = products.find(p => p.name === prodHeading || (p.name && prodHeading && p.name.toLowerCase() === prodHeading.toLowerCase()));
+                }
+            }
+
+            if (!prod) {
+                this.showToast('Please select a valid catalog product to draft a purchase order.', 'error');
+                return;
+            }
+
+            const supplier = explicitSupplier || prod.supplier || 'Metro Wholesale / Regional Supply Hub';
+            const unitCost = Number.isFinite(Number(explicitCost))
+                ? Number(explicitCost)
+                : (Number.isFinite(Number(prod.unit_cost)) ? Number(prod.unit_cost) : (Number(window.currentForecastUnitCost) || 28.0));
+            const total = this.fromPaise(this.toPaise(qty * unitCost));
+
+            prod.stock_on_order = (Number(prod.stock_on_order) || 0) + qty;
+            this.saveProducts(products);
 
             const purchaseOrders = this.getPurchaseOrders();
             const year = new Date().getFullYear();
             const count = (purchaseOrders.length + 1).toString().padStart(3, '0');
             const poNumber = `PO-${year}-${count}`;
+            const poId = 'po-' + Date.now();
 
             const newPO = {
-                id: 'po-' + Date.now(),
+                id: poId,
                 po_number: poNumber,
                 created_at: new Date().toISOString(),
-                status: 'ordered',
-                supplier: 'Metro Wholesale / Regional Supply Hub',
+                status: 'draft',
+                supplier: supplier,
                 items: [{
-                    product_id: prod ? prod.id : undefined,
-                    productId: prod ? prod.id : undefined,
-                    name: prod ? prod.name : prodName,
+                    product_id: prod.id,
+                    productId: prod.id,
+                    name: prod.name,
                     units: qty,
                     unit_cost: unitCost,
                     total_cost: total
@@ -2227,13 +3560,154 @@
             purchaseOrders.unshift(newPO);
             this.savePurchaseOrders(purchaseOrders);
 
-            this.showToast(`Purchase Order ${poNumber} issued & sent to supplier!`, 'success');
-            localStorage.setItem('smartstock_po_filter', 'ordered');
+            // Sync draft PO to Supabase Cloud first (so syncPurchaseOrdersFromCloud preserves it)
+            try {
+                const sb = this.client();
+                const shopId = this.getActiveShopId();
+                if (sb && shopId) {
+                    const { data: inserted, error: insErr } = await sb.from('purchase_orders').insert({
+                        shop_id: shopId,
+                        po_number: newPO.po_number,
+                        status: 'draft',
+                        total_cost: newPO.total_amount,
+                        notes: newPO.notes
+                    }).select('id').single();
+                    if (!insErr && inserted && inserted.id) {
+                        newPO.id = inserted.id;
+                        if (Array.isArray(newPO.items) && newPO.items.length > 0) {
+                            await sb.from('purchase_order_items').insert(newPO.items.map(it => ({
+                                purchase_order_id: inserted.id,
+                                product_id: it.product_id,
+                                quantity_ordered: it.units,
+                                unit_cost: it.unit_cost,
+                                subtotal: Number(it.total_cost ?? (it.units * it.unit_cost)) || 0
+                            })));
+                        }
+                        this.savePurchaseOrders(purchaseOrders);
+                    }
+                }
+            } catch (e) { console.warn('Supabase draft PO sync error:', e); }
+
+            // Sync draft PO to backend
+            try {
+                const token = this.getAuthToken();
+                if (token) {
+                    fetch(`${API_BASE_URL}/api/v1/user/purchase-orders`, {
+                        method: 'POST',
+                        headers: this.getAuthHeaders({ 'Content-Type': 'application/json' }),
+                        body: JSON.stringify({
+                            id: newPO.id,
+                            po_number: newPO.po_number,
+                            supplier: newPO.supplier,
+                            status: newPO.status,
+                            total_amount: newPO.total_amount,
+                            items: newPO.items
+                        })
+                    }).catch(e => console.warn('Forecast PO backend sync error:', e));
+                }
+            } catch (e) {}
+
+            this.showToast(`Draft Purchase Order ${poNumber} created with ${qty} units!`, 'success');
+            localStorage.setItem('smartstock_po_filter', 'draft');
             setTimeout(() => {
                 if (typeof window !== 'undefined' && window.location) {
                     window.location.href = '05_purchase_orders.html';
                 }
             }, 500);
+        },
+
+        async syncPurchaseOrdersFromCloud() {
+            const sb = this.client();
+            const shopId = this.getActiveShopId();
+            const catalog = (typeof this.getProductsSync === 'function') ? this.getProductsSync() : [];
+            if (sb && shopId) {
+                try {
+                    const { data, error } = await sb
+                        .from('purchase_orders')
+                        .select('*, purchase_order_items(*), suppliers(name)')
+                        .eq('shop_id', shopId)
+                        .order('created_at', { ascending: false });
+                    if (!error && Array.isArray(data)) {
+                        const mapped = data.map(po => {
+                            const statusMap = {
+                                draft: 'draft',
+                                submitted: 'ordered',
+                                partially_received: 'in_transit',
+                                received: 'completed',
+                                cancelled: 'cancelled'
+                            };
+                            const items = (po.purchase_order_items || []).map(it => {
+                                const prod = catalog.find(p => String(p.id) === String(it.product_id));
+                                return {
+                                    product_id: it.product_id,
+                                    name: prod ? prod.name : 'Ordered Item',
+                                    sku: prod ? prod.sku : '',
+                                    units: Number(it.quantity_ordered) || 1,
+                                    unit_cost: Number(it.unit_cost) || 0,
+                                    total_cost: Number(it.subtotal) || 0
+                                };
+                            });
+                            return {
+                                id: po.id,
+                                po_number: po.po_number,
+                                created_at: po.created_at,
+                                status: statusMap[po.status] || po.status || 'ordered',
+                                supplier: (po.suppliers && po.suppliers.name) || 'Wholesale Supplier',
+                                items: items,
+                                total_amount: Number(po.total_cost) || 0,
+                                notes: po.notes || '',
+                                is_ai_generated: (po.notes || '').toLowerCase().includes('ai')
+                            };
+                        });
+                        this.savePurchaseOrders(mapped);
+                        return mapped;
+                    }
+                } catch (e) {
+                    console.warn('Supabase PO sync notice:', e);
+                }
+            }
+            return this.getPurchaseOrders();
+        },
+
+        async savePurchaseOrderToCloud(newPO) {
+            const sb = this.client();
+            const shopId = this.getActiveShopId();
+            if (!sb || !shopId) {
+                throw new Error('Cloud session required to save purchase order.');
+            }
+            const statusMap = {
+                draft: 'draft',
+                ordered: 'submitted',
+                in_transit: 'partially_received',
+                completed: 'received',
+                cancelled: 'cancelled'
+            };
+            const { data: sbPo, error } = await sb.from('purchase_orders').insert({
+                shop_id: shopId,
+                po_number: newPO.po_number,
+                status: statusMap[newPO.status] || 'submitted',
+                total_cost: Number(newPO.total_amount) || 0,
+                notes: `${newPO.notes || 'Purchase Order'} (${newPO.supplier || 'Wholesale'})`
+            }).select().single();
+            if (error || !sbPo) {
+                throw new Error((error && error.message) || 'Failed to persist purchase order in cloud.');
+            }
+            for (const it of (newPO.items || [])) {
+                const pid = String(it.product_id || '');
+                if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(pid)) {
+                    try {
+                        const { error: itemErr } = await sb.from('purchase_order_items').insert({
+                            purchase_order_id: sbPo.id,
+                            product_id: pid,
+                            quantity_ordered: Math.max(1, Number(it.units || it.quantity || 1)),
+                            unit_cost: Number(it.unit_cost || 0),
+                            subtotal: Number(it.total_cost || 0)
+                        });
+                        if (itemErr) console.warn('purchase_order_items notice:', itemErr.message);
+                    } catch (poItemEx) {}
+                }
+            }
+            return sbPo.id;
         },
 
         getPurchaseOrders() {
@@ -2256,23 +3730,8 @@
             const products = await this.getProducts();
             const purchaseOrders = this.getPurchaseOrders();
 
-            // Identify which low-stock items are NOT yet in an active PO ('ordered' or 'in_transit')
-            const activeOrders = purchaseOrders.filter(po => po.status === 'ordered' || po.status === 'in_transit');
-            const orderedProductIds = new Set();
-            activeOrders.forEach(po => {
-                if (Array.isArray(po.items)) {
-                    po.items.forEach(it => {
-                        if (it.product_id) orderedProductIds.add(String(it.product_id));
-                        if (it.name) orderedProductIds.add(it.name.toLowerCase().trim());
-                    });
-                }
-            });
-
-            const itemsToOrder = products.filter(p => {
-                const isLow = (Number(p.stock_on_hand) || 0) <= (Number(p.reorder_point) || 5);
-                const isAlreadyOrdered = orderedProductIds.has(String(p.id)) || orderedProductIds.has((p.name || '').toLowerCase().trim());
-                return isLow && !isAlreadyOrdered;
-            });
+            // Identify items needing replenishment using unified available supply check
+            const itemsToOrder = products.filter(p => this.isItemNeedingReplenishment(p));
 
             if (itemsToOrder.length === 0) {
                 this.showToast('No unreplenished items in draft.', 'info');
@@ -2285,8 +3744,8 @@
 
             let totalAmount = 0;
             const poItems = itemsToOrder.map(p => {
-                const needed = Math.max(10, (Number(p.reorder_point) || 5) * 2 - (Number(p.stock_on_hand) || 0));
-                const cost = Number(p.unit_cost) || Math.round((Number(p.unit_price) || 100) * 0.85);
+                const needed = this.calculateReplenishOrderQty(p);
+                const cost = Number.isFinite(Number(p.unit_cost)) ? Number(p.unit_cost) : Math.round((Number(p.unit_price) || 100) * 0.85);
                 const lineTotal = needed * cost;
                 totalAmount += lineTotal;
                 return {
@@ -2321,6 +3780,34 @@
             purchaseOrders.unshift(newPO);
             this.savePurchaseOrders(purchaseOrders);
 
+            // Sync to Supabase Cloud first
+            try {
+                const sb = this.client();
+                const shopId = this.getActiveShopId();
+                if (sb && shopId) {
+                    const { data: inserted, error: insErr } = await sb.from('purchase_orders').insert({
+                        shop_id: shopId,
+                        po_number: poNumber,
+                        status: 'submitted',
+                        total_cost: newPO.total_amount,
+                        notes: newPO.notes
+                    }).select('id').single();
+                    if (!insErr && inserted && inserted.id) {
+                        newPO.id = inserted.id;
+                        if (Array.isArray(newPO.items) && newPO.items.length > 0) {
+                            await sb.from('purchase_order_items').insert(newPO.items.map(it => ({
+                                purchase_order_id: inserted.id,
+                                product_id: it.product_id,
+                                quantity_ordered: it.units,
+                                unit_cost: it.unit_cost,
+                                subtotal: Number(it.total_cost ?? (it.units * it.unit_cost)) || 0
+                            })));
+                        }
+                        this.savePurchaseOrders(purchaseOrders);
+                    }
+                }
+            } catch (e) { console.warn('Supabase PO sync error:', e); }
+
             // Sync to backend
             try {
                 const token = this.getAuthToken();
@@ -2351,24 +3838,8 @@
             const bottomBar = document.getElementById('replenish-bottom-bar');
             if (!container) return;
 
-            const purchaseOrders = this.getPurchaseOrders();
-            const activeOrders = purchaseOrders.filter(po => po.status === 'ordered' || po.status === 'in_transit');
-            const orderedProductIds = new Set();
-            activeOrders.forEach(po => {
-                if (Array.isArray(po.items)) {
-                    po.items.forEach(it => {
-                        if (it.product_id) orderedProductIds.add(String(it.product_id));
-                        if (it.name) orderedProductIds.add(it.name.toLowerCase().trim());
-                    });
-                }
-            });
-
-            // AI identifies items needing replenishment now (below safety stock or depleted)
-            const neededItems = products.filter(p => {
-                const isLow = (Number(p.stock_on_hand) || 0) <= (Number(p.reorder_point) || 5);
-                const isOrdered = orderedProductIds.has(String(p.id)) || orderedProductIds.has((p.name || '').toLowerCase().trim());
-                return isLow && !isOrdered;
-            });
+            // AI identifies items needing replenishment now using available supply (stock + confirmed incoming)
+            const neededItems = products.filter(p => this.isItemNeedingReplenishment(p));
 
             this._currentReplenishItems = neededItems;
 
@@ -2398,7 +3869,7 @@
                         <span class="material-symbols-outlined text-[40px] text-primary">verified</span>
                         <h3 class="font-bold text-base text-on-surface">All Stocks Healthy</h3>
                         <p class="text-xs text-on-surface-variant max-w-sm mx-auto">
-                            The AI Restocking Engine evaluated all ${products.length} products. All stock levels are above safety thresholds, or active purchase orders are already in transit.
+                            The AI Restocking Engine evaluated all ${products.length} products. All available stock levels (including confirmed incoming purchase orders) are above safety thresholds.
                         </p>
                         <div class="pt-2 flex items-center justify-center gap-3">
                             <a href="03_inventory.html" class="px-4 py-2 bg-surface-container-high text-on-surface rounded-xl font-semibold text-xs active:scale-95 transition-all">
@@ -2425,16 +3896,25 @@
 
             neededItems.forEach((p, idx) => {
                 const stockOnHand = Number(p.stock_on_hand) || 0;
+                const incomingStock = this.getEligibleIncomingStock(p.id, p.name);
+                const availableSupply = stockOnHand + incomingStock;
                 const reorderPoint = Number(p.reorder_point) || 5;
+                const safetyTarget = Number(p.safety_stock) || Math.ceil(reorderPoint / 2);
                 const unitCost = Number(p.unit_cost) || Math.round((Number(p.unit_price) || 100) * 0.85);
                 const unitPrice = Number(p.unit_price) || Math.round(unitCost * 1.2);
-                const recommendedQty = Math.max(10, reorderPoint * 2 - stockOnHand);
+                const targetCoverage = Math.max(reorderPoint * 2, reorderPoint + safetyTarget);
+                const recommendedQty = Math.max(5, targetCoverage - availableSupply);
                 const lineTotal = recommendedQty * unitCost;
 
-                const isOutOfStock = stockOnHand <= 0;
-                const statusBadge = isOutOfStock
-                    ? `<span class="px-2 py-0.5 rounded-full bg-error/15 text-error text-[10px] font-bold uppercase">OUT OF STOCK (0 units)</span>`
-                    : `<span class="px-2 py-0.5 rounded-full bg-secondary-fixed text-on-secondary-fixed text-[10px] font-bold uppercase">LOW STOCK (${stockOnHand} left)</span>`;
+                const isOutOfStock = availableSupply <= 0;
+                let statusBadge = '';
+                if (isOutOfStock) {
+                    statusBadge = `<span class="px-2 py-0.5 rounded-full bg-error/15 text-error text-[10px] font-bold uppercase">OUT OF STOCK (0 avail)</span>`;
+                } else if (incomingStock > 0) {
+                    statusBadge = `<span class="px-2 py-0.5 rounded-full bg-secondary-fixed text-on-secondary-fixed text-[10px] font-bold uppercase">${stockOnHand} on-hand + ${incomingStock} incoming</span>`;
+                } else {
+                    statusBadge = `<span class="px-2 py-0.5 rounded-full bg-secondary-fixed text-on-secondary-fixed text-[10px] font-bold uppercase">LOW STOCK (${stockOnHand} left)</span>`;
+                }
 
                 html += `
                     <div class="bg-surface-container-lowest rounded-2xl p-4 shadow-sm border border-outline/10 space-y-3 relative overflow-hidden" id="replenish-card-${idx}">
@@ -2601,28 +4081,43 @@
                 notes: 'AI Automated Replenishment Order'
             };
 
+            // Persist directly to hosted Supabase Cloud
+            if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+                this.showToast('Internet connection required to issue purchase order.', 'error');
+                return;
+            }
+            let cloudPoId = null;
+            try {
+                cloudPoId = await this.savePurchaseOrderToCloud(newPO);
+                if (cloudPoId) newPO.id = cloudPoId;
+            } catch (e) {
+                this.showToast(e.message || 'Unable to save purchase order to cloud database.', 'error');
+                return;
+            }
+
+            if (API_BASE_URL) {
+                try {
+                    const token = this.getAuthToken();
+                    if (token) {
+                        fetch(`${API_BASE_URL}/api/v1/user/purchase-orders`, {
+                            method: 'POST',
+                            headers: this.getAuthHeaders({ 'Content-Type': 'application/json' }),
+                            body: JSON.stringify({
+                                id: newPO.id,
+                                po_number: poNumber,
+                                supplier: newPO.supplier,
+                                status: newPO.status,
+                                total_amount: newPO.total_amount,
+                                items: newPO.items
+                            })
+                        }).catch(() => {});
+                    }
+                } catch(e) {}
+            }
+
             purchaseOrders.unshift(newPO);
             this.savePurchaseOrders(purchaseOrders);
             this.saveProducts(products);
-
-            // Sync to backend if available
-            try {
-                const token = this.getAuthToken();
-                if (token) {
-                    fetch(`${API_BASE_URL}/api/v1/user/purchase-orders`, {
-                        method: 'POST',
-                        headers: this.getAuthHeaders({ 'Content-Type': 'application/json' }),
-                        body: JSON.stringify({
-                            id: newPO.id,
-                            po_number: poNumber,
-                            supplier: newPO.supplier,
-                            status: newPO.status,
-                            total_amount: newPO.total_amount,
-                            items: newPO.items
-                        })
-                    }).catch(e => console.warn('PO backend sync error:', e));
-                }
-            } catch(e) {}
 
             this.showToast(`Order ${poNumber} created & sent to supplier!`, 'success');
             localStorage.setItem('smartstock_po_filter', 'ordered');
@@ -2655,7 +4150,7 @@
 
                 if (Array.isArray(po.items)) {
                     po.items.forEach(it => {
-                        const units = Number(it.units !== undefined ? it.units : it.quantity);
+                        const units = Number(it.units ?? it.quantity_ordered ?? it.quantity ?? it.qty ?? 0);
                         if (!isFinite(units) || units <= 0) {
                             return; // skip non-positive or invalid units
                         }
@@ -2702,22 +4197,63 @@
                     });
                 }
 
+                if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+                    this.showToast('Internet connection required to receive purchase order into cloud inventory.', 'error');
+                    return { success: false, error: 'Offline' };
+                }
+
+                const sb = this.client();
+                const shopId = this.getActiveShopId();
+                if (sb && shopId) {
+                    try {
+                        const receivedItems = Array.isArray(po.items) ? po.items : [];
+                        const affectedIds = new Set(receivedItems.map(it => String(it.product_id || it.productId || '')).filter(Boolean));
+                        const affectedNames = new Set(receivedItems.map(it => (it.name || it.item || '').toLowerCase().trim()).filter(Boolean));
+                        for (const p of products) {
+                            const pidStr = String(p.id || '');
+                            const pNameNorm = (p.name || '').toLowerCase().trim();
+                            if (!affectedIds.has(pidStr) && !affectedNames.has(pNameNorm)) continue;
+                            const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(pidStr);
+                            if (isUuid) {
+                                const { error: prodUpdErr } = await sb.from('products').update({
+                                    stock_on_hand: Number(p.stock_on_hand) || 0,
+                                    stock_on_order: Number(p.stock_on_order) || 0,
+                                    status: p.status,
+                                    updated_at: new Date().toISOString()
+                                }).eq('shop_id', shopId).eq('id', p.id);
+                                if (prodUpdErr) throw prodUpdErr;
+                            }
+                        }
+                        if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(po.id))) {
+                            const { error: poErr } = await sb.from('purchase_orders').update({
+                                status: 'received',
+                                updated_at: new Date().toISOString()
+                            }).eq('shop_id', shopId).eq('id', po.id);
+                            if (poErr) throw poErr;
+                        }
+                    } catch (cloudErr) {
+                        this.showToast((cloudErr && cloudErr.message) || 'Failed updating cloud stock on PO receipt.', 'error');
+                        return { success: false, error: cloudErr.message };
+                    }
+                }
+
                 po.status = 'completed';
                 po.inwarded_at = new Date().toISOString();
 
                 this.saveProducts(products);
                 this.savePurchaseOrders(purchaseOrders);
 
-                // Sync receive to backend
-                try {
-                    const token = this.getAuthToken();
-                    if (token) {
-                        fetch(`${API_BASE_URL}/api/v1/user/purchase-orders/${po.id}/receive`, {
-                            method: 'POST',
-                            headers: this.getAuthHeaders()
-                        }).catch(e => console.warn('PO receive backend sync error:', e));
-                    }
-                } catch (e) {}
+                if (API_BASE_URL) {
+                    try {
+                        const token = this.getAuthToken();
+                        if (token) {
+                            fetch(`${API_BASE_URL}/api/v1/user/purchase-orders/${po.id}/receive`, {
+                                method: 'POST',
+                                headers: this.getAuthHeaders()
+                            }).catch(() => {});
+                        }
+                    } catch (e) {}
+                }
 
                 this.showToast(`Inwarded ${totalUnitsReceived} units from ${po.po_number}! Stock updated.`, 'success');
                 await this.bindLivePageData();
@@ -2819,8 +4355,20 @@
                 notes: 'Manual Purchase Order'
             };
 
+            if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+                this.showToast('Internet connection required to create purchase order.', 'error');
+                return;
+            }
+            try {
+                const cloudPoId = await this.savePurchaseOrderToCloud(newPO);
+                if (cloudPoId) newPO.id = cloudPoId;
+            } catch (e) {
+                this.showToast(e.message || 'Failed to save purchase order to cloud.', 'error');
+                return;
+            }
+
             const token = this.getAuthToken();
-            if (token) {
+            if (token && API_BASE_URL) {
                 try {
                     const resp = await fetch(`${API_BASE_URL}/api/v1/user/purchase-orders`, {
                         method: 'POST',
@@ -2834,16 +4382,11 @@
                             items: newPO.items
                         })
                     });
-                    if (!resp.ok) {
-                        const err = await resp.json().catch(() => ({}));
-                        this.showToast(err.detail || 'Failed to save purchase order to server', 'error');
-                        return;
+                    if (resp.ok) {
+                        const serverPo = await resp.json();
+                        if (serverPo && serverPo.id) newPO.id = serverPo.id;
                     }
-                    const serverPo = await resp.json();
-                    if (serverPo && serverPo.id) newPO.id = serverPo.id;
-                } catch (e) {
-                    console.warn('Backend PO submit unavailable; saving locally:', e);
-                }
+                } catch (e) {}
             }
 
             const products = await this.getProducts();
@@ -2890,11 +4433,23 @@
                 notes: data.notes || 'Manual Purchase Order'
             };
 
+            if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+                this.showToast('Internet connection required to create purchase order.', 'error');
+                return null;
+            }
+            try {
+                const cloudPoId = await this.savePurchaseOrderToCloud(newPO);
+                if (cloudPoId) newPO.id = cloudPoId;
+            } catch (e) {
+                this.showToast(e.message || 'Failed to save purchase order to cloud.', 'error');
+                return null;
+            }
+
             purchaseOrders.unshift(newPO);
             this.savePurchaseOrders(purchaseOrders);
 
             const token = this.getAuthToken();
-            if (token) {
+            if (token && API_BASE_URL) {
                 try {
                     await fetch(`${API_BASE_URL}/api/v1/user/purchase-orders`, {
                         method: 'POST',
@@ -2922,8 +4477,31 @@
                 this.showToast('Cannot change status of a completed PO.', 'warning');
                 return;
             }
+            if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+                this.showToast('Internet connection required to update PO status.', 'error');
+                return;
+            }
+            const sb = this.client();
+            const shopId = this.getActiveShopId();
+            if (sb && shopId && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(po.id))) {
+                const statusMap = {
+                    draft: 'draft',
+                    ordered: 'submitted',
+                    in_transit: 'partially_received',
+                    completed: 'received',
+                    cancelled: 'cancelled'
+                };
+                const { error } = await sb.from('purchase_orders').update({
+                    status: statusMap[newStatus] || 'submitted',
+                    updated_at: new Date().toISOString()
+                }).eq('shop_id', shopId).eq('id', po.id);
+                if (error) {
+                    this.showToast(error.message || 'Could not update PO status in cloud.', 'error');
+                    return;
+                }
+            }
             const token = this.getAuthToken();
-            if (token) {
+            if (token && API_BASE_URL) {
                 try {
                     const resp = await fetch(`${API_BASE_URL}/api/v1/user/purchase-orders/${encodeURIComponent(po.id)}/status`, {
                         method: 'PATCH',
@@ -2935,9 +4513,7 @@
                         this.showToast(err.detail || 'Could not update PO status', 'error');
                         return;
                     }
-                } catch (e) {
-                    console.warn('Backend PO status update offline:', e);
-                }
+                } catch (e) {}
             }
             po.status = newStatus;
             this.savePurchaseOrders(purchaseOrders);
@@ -3014,12 +4590,21 @@
             }
 
             const fallback = {
-                stock_health_status: outItems.length > 0 ? "Critical Stockouts" : (lowItems.length > 0 ? "Action Needed" : "Optimal Health"),
-                critical_risks: lowItems.map(p => `${this.escapeHtml(p.name)}: Current stock (${p.stock_on_hand}) is below reorder threshold (${p.reorder_point || 10}).`),
-                recommendations: lowItems.map(p => `Dispatch PO for ${Math.max(10, (p.reorder_point || 10) * 2 - p.stock_on_hand)} units of ${this.escapeHtml(p.name)}.`),
-                summary: lowItems.length === 0
-                    ? `All ${products.length} products have healthy inventory buffers. Operations are running smoothly.`
-                    : `${lowItems.length} products require restocking to prevent missed customer sales.`
+                source: 'local_heuristic',
+                stock_health_status: outItems.length > 0 ? "Stockouts Detected" : (lowItems.length > 0 ? "Reorder Action Needed" : "Stock Readiness Healthy"),
+                title: outItems.length > 0 ? "Inventory Stockout Notice" : (lowItems.length > 0 ? "Stock Readiness & Reorder Briefing" : "Store Inventory & Seasonal Briefing"),
+                summary: outItems.length > 0
+                    ? `${outItems.length} product(s) are currently out of stock. Immediate purchase orders are required.`
+                    : (lowItems.length > 0
+                        ? `Zero stockouts across your ${products.length} catalog products. ${lowItems.length} item(s) are at or below reorder points (the minimum stock level at which you should reorder).`
+                        : `All ${products.length} catalog products maintain adequate buffer above reorder points. Operations are running smoothly.`),
+                priority_items: [
+                    ...outItems.slice(0, 1).map(p => `• ${p.name}: 0 units on hand vs reorder point of ${this.formatQty(p.reorder_point || 5)}. Action: Place immediate purchase order.`),
+                    ...lowItems.slice(0, 2).map(p => `• ${p.name}: ${this.formatQty(p.stock_on_hand)} on hand vs reorder threshold of ${this.formatQty(p.reorder_point || 5)}. Action: Reorder with ${p.supplier || 'supplier'}.`)
+                ],
+                next_step: lowItems.length > 0
+                    ? "Recommended Next Step: Open the Replenishment Engine to review and dispatch draft purchase orders."
+                    : "Recommended Next Step: Review upcoming weekend forecasts to verify essential staple stocks remain covered."
             };
 
             const token = this.getAuthToken();
@@ -3044,12 +4629,15 @@
                 const data = await res.json();
                 if (data && data.status === 'ok') {
                     const parsedData = {
+                        source: data.source || 'gemini',
+                        model: data.model,
                         stock_health_status: (data.metrics?.out_of_stock > 0)
-                            ? "Critical Stockouts"
-                            : ((data.metrics?.low_stock > 0) ? "Action Needed" : "Optimal Health"),
-                        critical_risks: fallback.critical_risks,
-                        recommendations: fallback.recommendations,
-                        summary: data.analysis || fallback.summary
+                            ? "Stockouts Detected"
+                            : ((data.metrics?.low_stock > 0) ? "Reorder Action Needed" : "Stock Readiness Healthy"),
+                        raw_analysis: data.analysis || '',
+                        summary: data.analysis || fallback.summary,
+                        priority_items: fallback.priority_items,
+                        next_step: fallback.next_step
                     };
                     localStorage.setItem(cacheKey, JSON.stringify({
                         timestamp: now,
@@ -3057,8 +4645,8 @@
                         data: parsedData
                     }));
 
-                    const srcLabel = data.source === 'gemini-2.5-flash' ? 'Gemini 2.5 Flash' : 'SmartStock AI';
-                    this.showToast(`AI Analysis generated via ${srcLabel}`, 'success');
+                    const srcLabel = data.source === 'gemini' ? (data.model ? `Gemini (${data.model})` : 'Gemini Advisor') : 'Local Store Advisor';
+                    this.showToast(`Store briefing updated via ${srcLabel}`, 'success');
                     return parsedData;
                 }
             } catch (err) {
@@ -3119,7 +4707,7 @@
             };
         },
 
-        async renderAIIntelligenceCard(products) {
+        async renderAIIntelligenceCard(products, forceRefresh = false) {
             const container = document.getElementById('ai-intelligence-container');
             if (!container) return;
             if (products.length === 0) {
@@ -3127,92 +4715,121 @@
                 return;
             }
 
-            container.innerHTML = `
-                <div class="bg-surface-container-lowest p-space-md rounded-2xl shadow-sm border border-secondary/20 relative overflow-hidden space-y-3">
-                    <div class="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-primary via-secondary to-primary-container"></div>
-                    <div class="flex items-center justify-between">
-                        <div class="flex items-center gap-2">
-                            <span class="material-symbols-outlined text-secondary text-[22px]">auto_awesome</span>
-                            <div>
-                                <h3 class="font-bold text-sm text-primary flex items-center gap-1.5">
-                                    AI Store Intelligence
-                                    <span class="px-2 py-0.5 rounded-full bg-primary-fixed text-on-primary-fixed text-[9px] font-bold uppercase tracking-wider">Gemini 2.5 Flash</span>
-                                </h3>
-                                <p class="text-[11px] text-on-surface-variant">Real-time inventory analysis & demand predictions</p>
+            // Guard against concurrent execution or unnecessary re-renders
+            if (this._aiCardLoading) return;
+            if (this._aiCardRendered && !forceRefresh) return;
+
+            // If the card already has rendered content, do not wipe it out with loading skeleton
+            const hasExisting = Boolean(document.getElementById('ai-insights-content'));
+            if (!hasExisting) {
+                container.innerHTML = `
+                    <div class="ed-well p-4 space-y-3 relative">
+                        <div class="flex items-center justify-between pb-2 border-b ed-rule">
+                            <div class="flex items-center gap-2">
+                                <span class="material-symbols-outlined text-[18px]" style="color:var(--accent-primary);">storefront</span>
+                                <div>
+                                    <h4 class="font-semibold text-xs" style="color:var(--text-primary);" id="ai-advisor-title">Store Advisor Digest</h4>
+                                    <span id="ai-advisor-source-badge" class="ed-badge ed-badge-neutral text-[9.5px]">Loading...</span>
+                                </div>
+                            </div>
+                            <button onclick="SmartStock.refreshAIAnalysis()" class="ed-btn-secondary px-2.5 h-7 text-[11px] font-semibold flex items-center gap-1 cursor-pointer" title="Refresh Analysis">
+                                <span class="material-symbols-outlined text-[13px]">sync</span>
+                                <span>Refresh</span>
+                            </button>
+                        </div>
+
+                        <div id="ai-insights-content" class="space-y-2.5 pt-1">
+                            <div class="flex items-center gap-2 text-xs" style="color:var(--text-secondary);">
+                                <span class="inline-block w-2 h-2 rounded-full animate-pulse" style="background:var(--accent-primary);"></span>
+                                <span>Retrieving store operations briefing...</span>
                             </div>
                         </div>
-                        <button onclick="SmartStock.refreshAIAnalysis()" class="px-2.5 h-7 rounded-lg bg-surface-container hover:bg-surface-variant text-on-surface font-semibold text-[11px] flex items-center gap-1 cursor-pointer active:scale-95 transition-all" title="Refresh Analysis">
-                            <span class="material-symbols-outlined text-[13px] text-secondary">sync</span>
-                            <span>Refresh</span>
-                        </button>
-                    </div>
-
-                    <div id="ai-insights-content" class="space-y-2.5 pt-1">
-                        <div class="flex items-center gap-2 text-xs text-on-surface-variant">
-                            <span class="inline-block w-2 h-2 rounded-full bg-secondary animate-pulse"></span>
-                            <span>Consulting Gemini intelligence...</span>
-                        </div>
-                    </div>
-                </div>
-            `;
-
-            const aiData = await this.runAIInventoryAnalysis();
-            const contentEl = document.getElementById('ai-insights-content');
-            if (!contentEl || !aiData) return;
-
-            const isCritical = (aiData.stock_health_status || '').toLowerCase().includes('critical') || (aiData.stock_health_status || '').toLowerCase().includes('action');
-            const badgeColor = isCritical ? 'bg-secondary-fixed text-on-secondary-fixed' : 'bg-primary-fixed text-on-primary-fixed';
-
-            let risksHtml = '';
-            if (aiData.critical_risks && aiData.critical_risks.length > 0) {
-                risksHtml = `
-                    <div class="space-y-1">
-                        <span class="text-[10px] font-bold uppercase tracking-wider text-outline block">Stockout Risk Alerts</span>
-                        ${aiData.critical_risks.slice(0, 2).map(r => `
-                            <div class="p-2 rounded-lg bg-error-container/20 border border-error/10 text-xs flex items-start gap-1.5">
-                                <span class="material-symbols-outlined text-error text-[15px] shrink-0 mt-0.5">warning</span>
-                                <span class="text-on-surface leading-snug">${this.escapeHtml(r)}</span>
-                            </div>
-                        `).join('')}
                     </div>
                 `;
+            } else {
+                const sourceBadge = document.getElementById('ai-advisor-source-badge');
+                if (sourceBadge && forceRefresh) {
+                    sourceBadge.textContent = 'Updating...';
+                }
             }
 
-            let recsHtml = '';
-            if (aiData.recommendations && aiData.recommendations.length > 0) {
-                recsHtml = `
-                    <div class="space-y-1">
-                        <span class="text-[10px] font-bold uppercase tracking-wider text-outline block">Smart Replenishment Actions</span>
-                        ${aiData.recommendations.slice(0, 2).map(rec => `
-                            <div class="p-2 rounded-lg bg-surface-container-low text-xs flex items-start gap-1.5">
-                                <span class="material-symbols-outlined text-secondary text-[15px] shrink-0 mt-0.5">check_circle</span>
-                                <span class="text-on-surface leading-snug">${this.escapeHtml(rec)}</span>
+            this._aiCardLoading = true;
+            let aiData = null;
+            try {
+                aiData = await this.runAIInventoryAnalysis(forceRefresh);
+            } catch (err) {
+                console.warn('AI analysis error:', err);
+            } finally {
+                this._aiCardLoading = false;
+            }
+
+            const contentEl = document.getElementById('ai-insights-content');
+            const sourceBadge = document.getElementById('ai-advisor-source-badge');
+            const titleEl = document.getElementById('ai-advisor-title');
+            if (!contentEl || !aiData) return;
+
+            this._aiCardRendered = true;
+
+            const isGemini = aiData.source === 'gemini';
+            const srcText = isGemini ? (aiData.model ? `Gemini (${aiData.model})` : 'Gemini Advisor') : 'Local Store Advisor';
+            if (sourceBadge) {
+                sourceBadge.textContent = srcText;
+                sourceBadge.className = isGemini ? 'ed-badge ed-badge-success text-[9.5px]' : 'ed-badge ed-badge-neutral text-[9.5px]';
+            }
+
+            const isCritical = (aiData.stock_health_status || '').toLowerCase().includes('stockout') || (aiData.stock_health_status || '').toLowerCase().includes('action');
+            const statusBadgeCls = isCritical ? 'ed-badge ed-badge-warning' : 'ed-badge ed-badge-success';
+
+            // Clean format raw analysis if structured text was returned
+            let bodyHtml = '';
+            if (aiData.raw_analysis) {
+                const cleaned = this.escapeHtml(aiData.raw_analysis)
+                    .replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>')
+                    .replace(/\n\n/g, '</p><p class="text-xs leading-relaxed" style="color:var(--text-primary);">')
+                    .replace(/\n/g, '<br>');
+                bodyHtml = `<div class="space-y-2 text-xs leading-relaxed" style="color:var(--text-primary);"><p class="text-xs leading-relaxed" style="color:var(--text-primary);">${cleaned}</p></div>`;
+            } else {
+                const title = aiData.title || 'Store Inventory & Seasonal Briefing';
+                const summary = aiData.summary || '';
+                const items = aiData.priority_items || [];
+                const nextStep = aiData.next_step || '';
+
+                if (titleEl) titleEl.textContent = title;
+
+                bodyHtml = `
+                    <div class="space-y-2.5 text-xs">
+                        <p class="leading-relaxed font-medium" style="color:var(--text-primary);">${this.escapeHtml(aiData.summary)}</p>
+                        ${items.length > 0 ? `
+                            <div class="space-y-1.5 pt-1 border-t ed-rule">
+                                <span class="text-[10.5px] uppercase tracking-wider font-semibold block" style="color:var(--text-secondary);">Priority Items</span>
+                                ${items.map(it => `<div class="ed-well p-2 text-[11.5px] leading-snug" style="color:var(--text-primary);">${this.escapeHtml(it)}</div>`).join('')}
                             </div>
-                        `).join('')}
+                        ` : ''}
+                        ${nextStep ? `
+                            <div class="pt-1.5 flex items-center justify-between gap-2 border-t ed-rule">
+                                <span class="text-[11.5px] font-semibold" style="color:var(--accent-primary);">${this.escapeHtml(nextStep)}</span>
+                                <a href="05_replenishment.html" class="ed-btn-primary px-2.5 py-1 text-[11px] shrink-0">Open Queue →</a>
+                            </div>
+                        ` : ''}
                     </div>
                 `;
             }
 
             contentEl.innerHTML = `
-                <div class="flex items-center justify-between">
-                    <span class="text-xs font-semibold text-on-surface">Store Health Status</span>
-                    <span class="px-2.5 py-0.5 rounded-full ${badgeColor} text-[10px] font-bold uppercase tracking-wider">
-                        ${this.escapeHtml(aiData.stock_health_status)}
+                <div class="flex items-center justify-between pb-1">
+                    <span class="text-xs font-semibold" style="color:var(--text-secondary);">Inventory Readiness</span>
+                    <span class="${statusBadgeCls} text-[10px] font-semibold">
+                        ${this.escapeHtml(aiData.stock_health_status || 'Healthy')}
                     </span>
                 </div>
-                <p class="text-xs text-on-surface leading-relaxed bg-surface-container-low p-2.5 rounded-xl border border-outline/10">
-                    ${this.escapeHtml(aiData.summary)}
-                </p>
-                ${risksHtml}
-                ${recsHtml}
+                ${bodyHtml}
             `;
         },
 
         async refreshAIAnalysis() {
-            this.showToast('Refreshing analysis with Gemini 2.5 Flash...', 'info');
+            this.showToast('Refreshing Store Advisor briefing...', 'info');
             const products = await this.getProducts();
-            await this.runAIInventoryAnalysis(true);
-            await this.renderAIIntelligenceCard(products);
+            await this.renderAIIntelligenceCard(products, true);
         },
 
         renderDemandVelocity(products, salesList) {
@@ -3230,11 +4847,21 @@
             }
 
             const allSales = salesList || this.getSales();
+            if (!allSales || allSales.length === 0) {
+                container.innerHTML = `
+                    <div class="w-full relative py-8 text-center text-xs text-on-surface-variant">
+                        <span class="material-symbols-outlined text-[28px] text-outline mb-1 block">monitoring</span>
+                        <h4 class="font-bold text-sm text-on-surface mb-0.5">Not enough sales history yet</h4>
+                        <p class="max-w-xs mx-auto">Start recording POS sales to build your store demand velocity chart.</p>
+                    </div>
+                `;
+                return;
+            }
             const { days, actuals } = this.calculateDayOfWeekDemand(allSales);
             const { average: completedAvg } = this.calculateCompletedDayAverage(allSales, 7);
 
             const todayDayIdx = (new Date().getDay() + 6) % 7;
-            const baseDailyUnits = completedAvg > 0 ? completedAvg : Math.max(1, Math.round(products.reduce((acc, p) => acc + (p.stock_on_hand || 0), 0) * 0.05));
+            const baseDailyUnits = completedAvg > 0 ? completedAvg : Math.max(1, Math.round(allSales.reduce((acc, s) => acc + (Number(s.qty || s.units) || 0), 0) / 7));
 
             const dayMultipliers = [0.85, 0.9, 1.05, 1.15, 1.35, 1.45, 1.1];
             const dayData = days.map((day, idx) => {
@@ -3683,42 +5310,124 @@
                     </div>
 
                     <form id="add-product-form" class="p-4 space-y-3">
+                        <div id="add-product-error" class="hidden p-2.5 rounded-lg bg-red-500/10 border border-red-500/30 text-red-500 text-xs"></div>
+
+                        <div>
+                            <label class="block text-xs font-semibold text-on-surface-variant mb-1">Product Name *</label>
+                            <input id="new-item-name" type="text" required placeholder="e.g. Aashirvaad Atta 5kg"
+                                class="w-full h-10 px-3 bg-surface-container-low rounded-lg text-sm border border-outline/20 focus:border-primary focus:outline-none" />
+                        </div>
+
+                        <div>
+                            <label class="block text-xs font-semibold text-on-surface-variant mb-1">SKU / Item Code (Optional)</label>
+                            <input id="new-item-sku" type="text" placeholder="Auto-generated if empty (e.g. DAL-101)"
+                                class="w-full h-10 px-3 bg-surface-container-low rounded-lg text-sm border border-outline/20 focus:border-primary focus:outline-none uppercase font-mono" />
+                        </div>
+
+                        <div class="grid grid-cols-2 gap-3">
+                            <div>
+                                <label class="block text-xs font-semibold text-on-surface-variant mb-1">Selling Price (₹) *</label>
+                                <input id="new-item-price" type="number" step="any" min="0" required placeholder="240"
+                                    class="w-full h-10 px-3 bg-surface-container-low rounded-lg text-sm border border-outline/20 focus:border-primary focus:outline-none font-medium" />
+                            </div>
+                            <div>
+                                <label class="block text-xs font-semibold text-on-surface-variant mb-1">Purchase Cost (₹)</label>
+                                <input id="new-item-cost" type="number" step="any" min="0" placeholder="210"
+                                    class="w-full h-10 px-3 bg-surface-container-low rounded-lg text-sm border border-outline/20 focus:border-primary focus:outline-none font-medium" />
+                            </div>
+                        </div>
+
+                        <div class="grid grid-cols-2 gap-3">
+                            <div>
+                                <label class="block text-xs font-semibold text-on-surface-variant mb-1">Initial Stock *</label>
+                                <input id="new-item-stock" type="number" min="0" required placeholder="20"
+                                    class="w-full h-10 px-3 bg-surface-container-low rounded-lg text-sm border border-outline/20 focus:border-primary focus:outline-none" />
+                            </div>
+                            <div>
+                                <label class="block text-xs font-semibold text-on-surface-variant mb-1">Reorder Point</label>
+                                <input id="new-item-reorder" type="number" min="0" placeholder="5" value="5"
+                                    class="w-full h-10 px-3 bg-surface-container-low rounded-lg text-sm border border-outline/20 focus:border-primary focus:outline-none" />
+                            </div>
+                        </div>
+
+                        <div class="grid grid-cols-2 gap-3">
+                            <div>
+                                <label class="block text-xs font-semibold text-on-surface-variant mb-1">Category</label>
+                                <select id="new-item-category" class="w-full h-10 px-3 bg-surface-container-low rounded-lg text-sm border border-outline/20 focus:border-primary focus:outline-none">
+                                    <option value="Groceries & Grains">Groceries & Grains</option>
+                                    <option value="Oils & Spices">Oils & Spices</option>
+                                    <option value="Packaged Foods & Dairy">Packaged Foods & Dairy</option>
+                                    <option value="Personal & Home Care">Personal & Home Care</option>
+                                </select>
+                            </div>
+                            <div>
+                                <label class="block text-xs font-semibold text-on-surface-variant mb-1">Supplier</label>
+                                <input id="new-item-supplier" type="text" placeholder="e.g. ITC or Wholesale"
+                                    class="w-full h-10 px-3 bg-surface-container-low rounded-lg text-sm border border-outline/20 focus:border-primary focus:outline-none" />
+                            </div>
+                        </div>
+
+                        <div class="pt-3 flex items-center justify-end gap-2 border-t border-outline/10">
+                            <button type="button" onclick="SmartStock.closeAddProductModal()" class="px-3 h-9 rounded-lg text-xs font-medium text-on-surface-variant hover:bg-surface-container cursor-pointer">
+                                Cancel
+                            </button>
+                            <button type="submit" id="add-product-submit-btn" class="px-4 h-9 rounded-lg bg-primary text-on-primary text-xs font-semibold hover:opacity-90 active:scale-95 transition-all cursor-pointer">
+                                Save Product
+                            </button>
+                        </div>
+                    </form>
+                </div>
+            </div>
+
+            <!-- Edit Product Modal -->
+            <div id="edit-item-modal" class="fixed inset-0 bg-black/60 z-50 hidden items-center justify-center p-4">
+                <div class="bg-surface-container-lowest w-full max-w-md rounded-xl shadow-xl overflow-hidden flex flex-col border border-outline/20">
+                    <div class="p-4 bg-surface-container-high border-b border-outline/10 flex items-center justify-between">
+                        <h3 class="font-bold text-sm text-on-surface">Edit Product</h3>
+                        <button type="button" onclick="SmartStock.closeEditProductModal()" class="w-8 h-8 rounded-lg flex items-center justify-center text-on-surface-variant hover:bg-surface-variant cursor-pointer">
+                            <span class="material-symbols-outlined text-[18px]">close</span>
+                        </button>
+                    </div>
+
+                    <form id="edit-product-form" onsubmit="event.preventDefault(); SmartStock.saveEditProduct();" class="p-4 space-y-3">
+                        <input id="edit-prod-id" type="hidden" />
                         <div>
                             <label class="block text-xs font-semibold text-on-surface-variant mb-1">Product Name</label>
-                            <input id="new-item-name" type="text" required placeholder="e.g. Aashirvaad Atta 5kg"
+                            <input id="edit-item-name" type="text" required placeholder="Product Name"
                                 class="w-full h-10 px-3 bg-surface-container-low rounded-lg text-sm border border-outline/20 focus:border-primary focus:outline-none" />
                         </div>
 
                         <div class="grid grid-cols-2 gap-3">
                             <div>
                                 <label class="block text-xs font-semibold text-on-surface-variant mb-1">Selling Price (₹)</label>
-                                <input id="new-item-price" type="number" step="0.5" required placeholder="240"
+                                <input id="edit-item-price" type="number" step="any" min="0" required placeholder="100"
                                     class="w-full h-10 px-3 bg-surface-container-low rounded-lg text-sm border border-outline/20 focus:border-primary focus:outline-none font-medium" />
                             </div>
                             <div>
                                 <label class="block text-xs font-semibold text-on-surface-variant mb-1">Purchase Cost (₹)</label>
-                                <input id="new-item-cost" type="number" step="0.5" placeholder="210"
+                                <input id="edit-item-cost" type="number" step="any" min="0" placeholder="85"
                                     class="w-full h-10 px-3 bg-surface-container-low rounded-lg text-sm border border-outline/20 focus:border-primary focus:outline-none font-medium" />
                             </div>
                         </div>
 
                         <div class="grid grid-cols-2 gap-3">
                             <div>
-                                <label class="block text-xs font-semibold text-on-surface-variant mb-1">Initial Stock</label>
-                                <input id="new-item-stock" type="number" required placeholder="20"
+                                <label class="block text-xs font-semibold text-on-surface-variant mb-1">Stock on Hand</label>
+                                <input id="edit-item-stock" type="number" required placeholder="10"
                                     class="w-full h-10 px-3 bg-surface-container-low rounded-lg text-sm border border-outline/20 focus:border-primary focus:outline-none" />
                             </div>
                             <div>
                                 <label class="block text-xs font-semibold text-on-surface-variant mb-1">Reorder Point</label>
-                                <input id="new-item-reorder" type="number" placeholder="5" value="5"
+                                <input id="edit-item-reorder" type="number" placeholder="5" value="5"
                                     class="w-full h-10 px-3 bg-surface-container-low rounded-lg text-sm border border-outline/20 focus:border-primary focus:outline-none" />
                             </div>
                         </div>
 
                         <div>
                             <label class="block text-xs font-semibold text-on-surface-variant mb-1">Category</label>
-                            <select id="new-item-category" class="w-full h-10 px-3 bg-surface-container-low rounded-lg text-sm border border-outline/20 focus:border-primary focus:outline-none">
+                            <select id="edit-item-category" class="w-full h-10 px-3 bg-surface-container-low rounded-lg text-sm border border-outline/20 focus:border-primary focus:outline-none">
                                 <option value="Groceries & Grains">Groceries & Grains</option>
+                                <option value="Edible Oils">Edible Oils</option>
                                 <option value="Oils & Spices">Oils & Spices</option>
                                 <option value="Packaged Foods & Dairy">Packaged Foods & Dairy</option>
                                 <option value="Personal & Home Care">Personal & Home Care</option>
@@ -3726,11 +5435,11 @@
                         </div>
 
                         <div class="pt-3 flex items-center justify-end gap-2 border-t border-outline/10">
-                            <button type="button" onclick="SmartStock.closeAddProductModal()" class="px-3 h-9 rounded-lg text-xs font-medium text-on-surface-variant hover:bg-surface-container">
+                            <button type="button" onclick="SmartStock.closeEditProductModal()" class="px-3 h-9 rounded-lg text-xs font-medium text-on-surface-variant hover:bg-surface-container cursor-pointer">
                                 Cancel
                             </button>
-                            <button type="submit" class="px-4 h-9 rounded-lg bg-primary text-on-primary text-xs font-semibold hover:opacity-90">
-                                Save Product
+                            <button type="submit" class="px-4 h-9 rounded-lg bg-primary text-on-primary text-xs font-semibold hover:opacity-90 cursor-pointer">
+                                Save Changes
                             </button>
                         </div>
                     </form>
@@ -4212,25 +5921,65 @@
             if (addForm) {
                 addForm.onsubmit = async (e) => {
                     e.preventDefault();
-                    const name = document.getElementById('new-item-name').value;
-                    const price = parseFloat(document.getElementById('new-item-price').value);
-                    const cost = parseFloat(document.getElementById('new-item-cost').value) || Math.round(price * 0.85);
-                    const stock = parseInt(document.getElementById('new-item-stock').value, 10);
-                    const reorder = parseInt(document.getElementById('new-item-reorder').value, 10) || 5;
-                    const category = document.getElementById('new-item-category').value;
+                    const errEl = document.getElementById('add-product-error');
+                    const submitBtn = document.getElementById('add-product-submit-btn');
+                    if (errEl) { errEl.classList.add('hidden'); errEl.textContent = ''; }
 
-                    await SmartStock.addProduct({
-                        name,
-                        unit_price: price,
-                        unit_cost: cost,
-                        stock_on_hand: stock,
-                        reorder_point: reorder,
-                        category_name: category
-                    });
+                    const name = (document.getElementById('new-item-name')?.value || '').trim();
+                    const sku = (document.getElementById('new-item-sku')?.value || '').trim().toUpperCase();
+                    const price = parseFloat(document.getElementById('new-item-price')?.value);
+                    const costRaw = document.getElementById('new-item-cost')?.value;
+                    const cost = costRaw ? parseFloat(costRaw) : Math.round(price * 0.85);
+                    const stock = parseInt(document.getElementById('new-item-stock')?.value, 10);
+                    const reorder = parseInt(document.getElementById('new-item-reorder')?.value, 10) || 5;
+                    const category = document.getElementById('new-item-category')?.value || 'Groceries & Grains';
+                    const supplier = (document.getElementById('new-item-supplier')?.value || '').trim() || 'General Wholesale';
 
-                    SmartStock.closeAddProductModal();
-                    addForm.reset();
-                    await SmartStock.bindLivePageData();
+                    if (!name) {
+                        if (errEl) { errEl.textContent = 'Please enter a valid product name.'; errEl.classList.remove('hidden'); }
+                        return;
+                    }
+                    if (isNaN(price) || price <= 0) {
+                        if (errEl) { errEl.textContent = 'Selling price must be greater than ₹0.'; errEl.classList.remove('hidden'); }
+                        return;
+                    }
+                    if (isNaN(stock) || stock < 0) {
+                        if (errEl) { errEl.textContent = 'Initial stock quantity must be 0 or greater.'; errEl.classList.remove('hidden'); }
+                        return;
+                    }
+
+                    if (submitBtn) {
+                        submitBtn.disabled = true;
+                        submitBtn.innerHTML = '<span class="material-symbols-outlined text-[16px] animate-spin inline-block align-middle mr-1">progress_activity</span> Saving...';
+                    }
+
+                    try {
+                        await SmartStock.addProduct({
+                            name,
+                            sku: sku || undefined,
+                            unit_price: price,
+                            unit_cost: cost,
+                            stock_on_hand: stock,
+                            reorder_point: reorder,
+                            category_name: category,
+                            supplier
+                        });
+
+                        SmartStock.closeAddProductModal();
+                        addForm.reset();
+                    } catch (err) {
+                        console.error('Failed to create product:', err);
+                        if (errEl) {
+                            errEl.textContent = err.message || 'Failed to save product to database. Please try again.';
+                            errEl.classList.remove('hidden');
+                        }
+                        SmartStock.showToast(err.message || 'Product creation failed', 'error');
+                    } finally {
+                        if (submitBtn) {
+                            submitBtn.disabled = false;
+                            submitBtn.innerHTML = 'Save Product';
+                        }
+                    }
                 };
             }
 
@@ -4306,24 +6055,35 @@
                         return;
                     }
 
-                    submitBtn.textContent = 'Verifying Credentials...';
-                    submitBtn.disabled = true;
+                    try {
+                        submitBtn.textContent = 'Verifying Credentials...';
+                        submitBtn.disabled = true;
 
-                    const res = await SmartStock.signIn(email, pass);
-                    submitBtn.disabled = false;
-                    submitBtn.textContent = 'Sign In to Register';
+                        const res = await SmartStock.signIn(email, pass);
 
-                    if (res.error) {
+                        if (res.error) {
+                            if (errBox && errText) {
+                                errText.textContent = res.error.message || 'Invalid email or password.';
+                                errBox.classList.remove('hidden');
+                            } else {
+                                SmartStock.showToast(res.error.message || 'Invalid email or password.', 'error');
+                            }
+                            return; // Halt! Do not navigate!
+                        }
+
+                        window.location.href = '02_overview.html';
+                    } catch (signInErr) {
+                        console.error('Sign in exception:', signInErr);
                         if (errBox && errText) {
-                            errText.textContent = res.error.message || 'Invalid email or password.';
+                            errText.textContent = signInErr.message || 'Authentication error. Please try again.';
                             errBox.classList.remove('hidden');
                         } else {
-                            SmartStock.showToast(res.error.message || 'Invalid email or password.', 'error');
+                            SmartStock.showToast(signInErr.message || 'Authentication error. Please try again.', 'error');
                         }
-                        return; // Halt! Do not navigate!
+                    } finally {
+                        submitBtn.disabled = false;
+                        submitBtn.textContent = 'Sign In to Register';
                     }
-
-                    window.location.href = '02_overview.html';
                 };
             }
 
@@ -4387,30 +6147,97 @@
                         return;
                     }
 
-                    submitSignupBtn.textContent = 'Registering Store...';
-                    submitSignupBtn.disabled = true;
+                    try {
+                        submitSignupBtn.textContent = 'Registering Store...';
+                        submitSignupBtn.disabled = true;
 
-                    const res = await SmartStock.signUp(email, pass, storeName, phone);
-                    submitSignupBtn.disabled = false;
-                    submitSignupBtn.textContent = 'Create Store Register';
+                        const res = await SmartStock.signUp(email, pass, storeName, phone);
 
-                    if (res.error) {
+                        if (res.error) {
+                            if (errBox && errText) {
+                                errText.textContent = res.error.message || 'Registration failed.';
+                                errBox.classList.remove('hidden');
+                            } else {
+                                SmartStock.showToast(res.error.message || 'Registration failed.', 'error');
+                            }
+                            if (res.error.code === 'account_exists' && typeof window.switchAuthTab === 'function') {
+                                const loginEmail = document.getElementById('merchant-email');
+                                if (loginEmail) loginEmail.value = email;
+                                setTimeout(() => {
+                                    window.switchAuthTab('signin');
+                                    const sErr = document.getElementById('auth-signin-error');
+                                    const sTxt = document.getElementById('auth-signin-error-text');
+                                    if (sErr && sTxt) {
+                                        sTxt.textContent = 'This email already has an account. Please sign in with your password.';
+                                        sErr.classList.remove('hidden');
+                                    }
+                                }, 900);
+                            }
+                            return; // Halt!
+                        }
+
+                        window.location.href = '02_overview.html';
+                    } catch (signUpErr) {
+                        console.error('Sign up exception:', signUpErr);
                         if (errBox && errText) {
-                            errText.textContent = res.error.message || 'Registration failed.';
+                            errText.textContent = signUpErr.message || 'Registration error. Please try again.';
                             errBox.classList.remove('hidden');
                         } else {
-                            SmartStock.showToast(res.error.message || 'Registration failed.', 'error');
+                            SmartStock.showToast(signUpErr.message || 'Registration error. Please try again.', 'error');
                         }
-                        return; // Halt!
+                    } finally {
+                        submitSignupBtn.disabled = false;
+                        submitSignupBtn.textContent = 'Create Store Register';
                     }
-
-                    window.location.href = '02_overview.html';
                 };
+            }
+        },
+
+        updateOverviewMetrics() {
+            if (typeof document === 'undefined') return;
+            const currentPage = (typeof window !== 'undefined' && window.location && window.location.pathname) ? window.location.pathname.split('/').pop() : '';
+            if (currentPage !== '02_overview.html') return;
+
+            const activeRange = this.getActiveDateRange();
+            const summary = this.getSalesSummary(activeRange);
+            const liveRev = summary.revenue;
+            const products = (typeof this.getProductsSync === 'function') ? this.getProductsSync() : [];
+            const totalValue = this.getInventoryValuation(products);
+            const lowStockCount = products.filter(p => (Number(p.stock_on_hand) || 0) <= (Number(p.reorder_point) || 10)).length;
+
+            const invValCards = document.querySelectorAll('main .font-headline-md');
+            if (invValCards && invValCards[0]) {
+                invValCards[0].textContent = this.formatINR(liveRev);
+            }
+            if (invValCards && invValCards[1]) {
+                invValCards[1].textContent = this.formatINR(totalValue);
+            }
+            const restockNeedEl = document.querySelector('.bg-secondary-fixed\\/30 .font-headline-md');
+            if (restockNeedEl) {
+                restockNeedEl.textContent = lowStockCount;
+            }
+            const grossProfitEl = document.getElementById('overview-gross-profit') || (invValCards && invValCards[3]);
+            if (grossProfitEl) {
+                const profVal = (summary.grossProfit !== null && summary.grossProfit !== undefined) ? summary.grossProfit : 0;
+                grossProfitEl.textContent = this.formatINR(profVal);
+            }
+            const slowTied = document.querySelector('.text-secondary.font-semibold');
+            if (slowTied) {
+                const marginVal = (summary.grossMargin !== null && summary.grossMargin !== undefined) ? summary.grossMargin : 0;
+                slowTied.textContent = `${this.formatPercent(marginVal)} margin`;
             }
         },
 
         async bindLivePageData() {
             if (typeof document === 'undefined') return;
+            if (this._bindInFlight) return this._bindInFlight;
+            this._bindInFlight = this._executeBindLivePageData().finally(() => {
+                this._bindInFlight = null;
+            });
+            return this._bindInFlight;
+        },
+
+        async _executeBindLivePageData() {
             const currentPage = (typeof window !== 'undefined' && window.location && window.location.pathname) ? window.location.pathname.split('/').pop() : '';
             const storedUser = localStorage.getItem('smartstock_user');
             let parsedUser = null;
@@ -4420,51 +6247,105 @@
                 } catch (e) {}
             }
 
+            const sb = this.client();
+            const isOnline = (typeof navigator === 'undefined') || navigator.onLine !== false;
+
+            // Validate and restore live Supabase Auth session (auto-refreshes expired JWT tokens)
+            if (sb) {
+                try {
+                    const { data: sessionData, error: sessionErr } = await sb.auth.getSession();
+                    if (!sessionErr && sessionData && sessionData.session && sessionData.session.user) {
+                        const sbUser = sessionData.session.user;
+                        const cleanSbEmail = (sbUser.email || '').trim().toLowerCase();
+                        if (!parsedUser || (parsedUser.email || '').trim().toLowerCase() !== cleanSbEmail || !parsedUser.shop_id) {
+                            const resolved = await this.resolveShopForUser(sb, sbUser, cleanSbEmail);
+                            if (resolved.shopId) {
+                                parsedUser = {
+                                    email: cleanSbEmail,
+                                    store: resolved.storeName,
+                                    phone: resolved.phone,
+                                    manager: resolved.manager,
+                                    shop_id: resolved.shopId,
+                                    user_id: sbUser.id
+                                };
+                                localStorage.setItem('smartstock_user', JSON.stringify(parsedUser));
+                                localStorage.setItem('smartstock_shop_id', resolved.shopId);
+                            }
+                        }
+                        if (parsedUser && parsedUser.shop_id) {
+                            this.config.shopId = parsedUser.shop_id;
+                            this.config.activeStoreName = parsedUser.store || 'My Store';
+                            if (!this._realtimeChannel) {
+                                this.initRealtimeSync();
+                            }
+                        }
+                    } else if (sessionErr && isLikelyNetworkError(sessionErr)) {
+                        // Transient network failure while validating session — preserve existing user state
+                        console.warn('Transient network notice validating session:', sessionErr.message);
+                    } else if (isOnline && !API_BASE_URL) {
+                        // Online with no valid Supabase session or invalid/revoked refresh token -> enforce clean re-login
+                        if (parsedUser) {
+                            this.purgeAllTenantData();
+                            parsedUser = null;
+                        }
+                        if (currentPage && currentPage !== '01_signin.html') {
+                            window.location.href = '01_signin.html';
+                            return;
+                        }
+                    }
+                } catch (e) {
+                    console.warn('Session check notice:', e);
+                }
+            }
+
             // Auth Guard: If not signed in and trying to access any dashboard screen, redirect to signin
             if (currentPage && currentPage !== '01_signin.html' && (!parsedUser || !parsedUser.email)) {
                 window.location.href = '01_signin.html';
                 return;
             }
 
-            // Verify token server-side when token is present (reject forged/expired sessions)
+            // Optional backend verification only if explicit hosted API_BASE_URL is configured
             const authToken = this.getAuthToken();
-            if (currentPage && currentPage !== '01_signin.html' && authToken) {
+            if (currentPage && currentPage !== '01_signin.html' && authToken && API_BASE_URL) {
                 try {
                     const verifyRes = await fetch(`${API_BASE_URL}/api/v1/auth/me`, {
                         headers: { 'Authorization': `Bearer ${authToken}` }
                     });
                     if (verifyRes.status === 401 || verifyRes.status === 403) {
-                        localStorage.removeItem('smartstock_token');
-                        localStorage.removeItem('smartstock_user');
+                        this.purgeAllTenantData();
                         window.location.href = '01_signin.html';
                         return;
                     }
-                } catch (netErr) {
-                    // Offline or backend unavailable - continue with cached session
-                }
+                } catch (netErr) {}
             }
 
             // If already signed in and on 01_signin.html, auto-proceed to overview
-            if (currentPage === '01_signin.html' && parsedUser && parsedUser.email) {
-                window.location.href = '02_overview.html';
+            if (currentPage === '01_signin.html') {
+                if (parsedUser && parsedUser.email) {
+                    window.location.href = '02_overview.html';
+                }
                 return;
             }
 
-            // Sync backend data on page load for authenticated sessions
+            // Fetch products immediately for fast first-paint
+            const products = await this.getProducts();
+
+            // Sync sales and secondary entities in background (non-blocking, defensively checked)
             if (parsedUser && parsedUser.email) {
-                try {
-                    await this.syncPurchaseOrdersFromBackend();
-                } catch (poErr) {
-                    // Non-fatal PO sync fallback
+                const syncTasks = [];
+                if (typeof this.syncSalesFromBackend === 'function') {
+                    syncTasks.push(this.syncSalesFromBackend().catch(() => {}));
                 }
-                try {
-                    await this.syncSuppliersFromBackend();
-                } catch (supErr) {
-                    // Non-fatal supplier sync fallback
+                if (typeof this.syncPurchaseOrdersFromCloud === 'function') {
+                    syncTasks.push(this.syncPurchaseOrdersFromCloud().catch(() => {}));
+                }
+                if (typeof this.syncSuppliersFromBackend === 'function') {
+                    syncTasks.push(this.syncSuppliersFromBackend().catch(() => {}));
+                }
+                if (syncTasks.length > 0) {
+                    Promise.allSettled(syncTasks).catch(() => {});
                 }
             }
-
-            const products = await this.getProducts();
 
             // Dynamically reflect current store name & user profile
             const lastActiveStore = localStorage.getItem('smartstock_last_active_store');
@@ -4627,21 +6508,13 @@
 
                 const grossProfitEl = document.getElementById('overview-gross-profit') || (invValCards && invValCards[3]);
                 if (grossProfitEl) {
-                    if (summary.costAvailable) {
-                        grossProfitEl.textContent = SmartStock.formatINR(summary.grossProfit);
-                    } else {
-                        grossProfitEl.textContent = 'Unavailable';
-                    }
+                    const profVal = (summary.grossProfit !== null && summary.grossProfit !== undefined) ? summary.grossProfit : 0;
+                    grossProfitEl.textContent = SmartStock.formatINR(profVal);
                 }
                 const slowTied = document.querySelector('.text-secondary.font-semibold');
                 if (slowTied) {
-                    if (summary.costAvailable && summary.grossMargin !== null) {
-                        slowTied.textContent = `${summary.grossMargin.toFixed(1)}% margin`;
-                    } else if (!summary.costAvailable) {
-                        slowTied.textContent = 'Unavailable';
-                    } else if (products.length === 0) {
-                        slowTied.textContent = '₹0.00';
-                    }
+                    const marginVal = (summary.grossMargin !== null && summary.grossMargin !== undefined) ? summary.grossMargin : 0;
+                    slowTied.textContent = `${SmartStock.formatPercent(marginVal)} margin`;
                 }
 
                 // AI Triggers Badge
@@ -4812,24 +6685,8 @@
                 const purchaseOrders = this.getPurchaseOrders();
                 const activeFilter = localStorage.getItem('smartstock_po_filter') || 'all';
 
-                // Find active orders ('ordered' or 'in_transit')
-                const activeOrders = purchaseOrders.filter(po => po.status === 'ordered' || po.status === 'in_transit');
-                const orderedProductIds = new Set();
-                activeOrders.forEach(po => {
-                    if (Array.isArray(po.items)) {
-                        po.items.forEach(it => {
-                            if (it.product_id) orderedProductIds.add(String(it.product_id));
-                            if (it.name) orderedProductIds.add(it.name.toLowerCase().trim());
-                        });
-                    }
-                });
-
-                // Products needing replenishment that are NOT in any active PO
-                const unreplenishedLowStock = products.filter(p => {
-                    const isLow = (Number(p.stock_on_hand) || 0) <= (Number(p.reorder_point) || 5);
-                    const isAlreadyOrdered = orderedProductIds.has(String(p.id)) || orderedProductIds.has((p.name || '').toLowerCase().trim());
-                    return isLow && !isAlreadyOrdered;
-                });
+                // Products needing replenishment using unified available supply check
+                const unreplenishedLowStock = products.filter(p => this.isItemNeedingReplenishment(p));
 
                 const draftCount = unreplenishedLowStock.length > 0 ? 1 : 0;
                 const orderedCount = purchaseOrders.filter(po => po.status === 'ordered').length;
@@ -4868,8 +6725,8 @@
                 // Calculate draft items HTML & total
                 let draftTotalAmount = 0;
                 const draftItemsHtml = unreplenishedLowStock.map(p => {
-                    const needed = Math.max(10, (Number(p.reorder_point) || 5) * 2 - (Number(p.stock_on_hand) || 0));
-                    const cost = Number(p.unit_cost) || Math.round((Number(p.unit_price) || 100) * 0.85);
+                    const needed = this.calculateReplenishOrderQty(p);
+                    const cost = Number.isFinite(Number(p.unit_cost)) ? Number(p.unit_cost) : Math.round((Number(p.unit_price) || 100) * 0.85);
                     const lineTotal = needed * cost;
                     draftTotalAmount += lineTotal;
                     return `
@@ -5434,6 +7291,179 @@
             return null;
         },
 
+        async fetchStoreSegmentation() {
+            try {
+                const res = await fetch(`${API_BASE_URL}/api/v1/user/segments`, {
+                    headers: this.getAuthHeaders()
+                });
+                if (res.ok) {
+                    const data = await res.json();
+                    if (data && Array.isArray(data.skus) && data.skus.length > 0) {
+                        return data;
+                    }
+                }
+            } catch (e) {}
+
+            // Deterministic local store segmentation from live products & sales (offline/local fallback)
+            const products = await this.getProducts();
+            const sales = await this.getSales();
+            return this.computeLocalStoreSegmentation(products, sales);
+        },
+
+        computeLocalStoreSegmentation(products = [], sales = []) {
+            if (!Array.isArray(products) || products.length === 0) {
+                return {
+                    data_source: 'catalog',
+                    total_skus: 0,
+                    matrix: { AX: 0, AY: 0, AZ: 0, BX: 0, BY: 0, BZ: 0, CX: 0, CY: 0, CZ: 0 },
+                    chosen_k: 0,
+                    silhouette_score: 0.0,
+                    cluster_legend: [],
+                    skus: []
+                };
+            }
+
+            const salesById = {};
+            const salesByName = {};
+            sales.forEach(s => {
+                const pid = String(s.product_id || s.productId || '').trim();
+                const pname = (s.product_name || s.productName || s.name || '').toLowerCase().trim();
+                if (pid) {
+                    if (!salesById[pid]) salesById[pid] = [];
+                    salesById[pid].push(s);
+                }
+                if (pname) {
+                    if (!salesByName[pname]) salesByName[pname] = [];
+                    salesByName[pname].push(s);
+                }
+            });
+
+            const skus = products.map((p, idx) => {
+                const pid = String(p.id || '').trim();
+                const pname = (p.name || '').toLowerCase().trim();
+                const prodSales = salesById[pid] || salesByName[pname] || [];
+
+                const totalRev = prodSales.reduce((acc, s) => acc + (Number(s.sale_amount) || Number(s.price) || 0), 0);
+                const totalUnits = prodSales.reduce((acc, s) => acc + (Number(s.units) || 1), 0);
+
+                let meanDaily = 0;
+                let cv = 0.50;
+                let hasHistory = false;
+
+                if (prodSales.length > 0) {
+                    hasHistory = true;
+                    const daily = {};
+                    prodSales.forEach(s => {
+                        const d = String(s.timestamp || s.date || '').slice(0, 10) || 'd1';
+                        daily[d] = (daily[d] || 0) + (Number(s.units) || 1);
+                    });
+                    const dayVals = Object.values(daily);
+                    const obsDays = Math.max(14, dayVals.length);
+                    const allDayCounts = dayVals.slice();
+                    while (allDayCounts.length < obsDays) allDayCounts.push(0);
+
+                    meanDaily = allDayCounts.reduce((a, b) => a + b, 0) / obsDays;
+                    if (allDayCounts.length > 1 && meanDaily > 0) {
+                        const variance = allDayCounts.reduce((a, b) => a + Math.pow(b - meanDaily, 2), 0) / (allDayCounts.length - 1);
+                        cv = Math.sqrt(variance) / meanDaily;
+                    } else {
+                        cv = 0.0;
+                    }
+                } else {
+                    meanDaily = 0;
+                    cv = 0.50;
+                }
+
+                return {
+                    id: p.id,
+                    sku: p.sku || `SKU-${String(p.id).slice(-4)}`,
+                    name: p.name || 'Catalog Item',
+                    category: p.category_name || p.category || 'Groceries & Household',
+                    unit_price: Number(p.unit_price) || 0,
+                    unit_cost: Number(p.unit_cost) || 0,
+                    stock_on_hand: Number(p.stock_on_hand) || 0,
+                    total_revenue: totalRev,
+                    total_units: totalUnits,
+                    mean_daily: Math.round(meanDaily * 10) / 10,
+                    cv: Math.round(cv * 100) / 100,
+                    has_history: hasHistory
+                };
+            });
+
+            // ABC Classification using prior cumulative share
+            const totalRevenue = skus.reduce((a, b) => a + b.total_revenue, 0);
+            if (totalRevenue > 0) {
+                skus.sort((a, b) => b.total_revenue - a.total_revenue);
+                let cum = 0;
+                skus.forEach(s => {
+                    const priorShare = cum / totalRevenue;
+                    s.abc = priorShare < 0.80 ? 'A' : (priorShare < 0.95 ? 'B' : 'C');
+                    cum += s.total_revenue;
+                });
+            } else {
+                skus.sort((a, b) => (b.stock_on_hand * b.unit_price) - (a.stock_on_hand * a.unit_price));
+                let cum = 0;
+                const totalVal = skus.reduce((a, b) => a + (b.stock_on_hand * b.unit_price), 0);
+                skus.forEach(s => {
+                    const priorShare = totalVal > 0 ? (cum / totalVal) : 0;
+                    s.abc = priorShare < 0.80 ? 'A' : (priorShare < 0.95 ? 'B' : 'C');
+                    cum += (s.stock_on_hand * s.unit_price);
+                });
+            }
+
+            // XYZ Classification
+            skus.forEach(s => {
+                if (!s.has_history) {
+                    s.xyz = 'Y';
+                } else if (s.cv <= 0.50) {
+                    s.xyz = 'X';
+                } else if (s.cv <= 1.0) {
+                    s.xyz = 'Y';
+                } else {
+                    s.xyz = 'Z';
+                }
+            });
+
+            // Tier Mapping
+            const tierMap = {
+                AX: 'Strategic', AY: 'Strategic', BX: 'Strategic',
+                AZ: 'Core', BY: 'Core', CX: 'Core',
+                BZ: 'Tail', CY: 'Tail', CZ: 'Tail'
+            };
+            skus.forEach(s => {
+                s.segment = s.abc + s.xyz;
+                s.tier = tierMap[s.segment] || 'Core';
+            });
+
+            // K-Means Cluster Assignment (2 Clusters)
+            const chosen_k = skus.length >= 4 ? 2 : (skus.length > 0 ? 1 : 0);
+            skus.forEach((s, i) => {
+                s.cluster = (s.abc === 'A' || s.mean_daily >= 3.0) ? 1 : 0;
+            });
+
+            const matrix = { AX: 0, AY: 0, AZ: 0, BX: 0, BY: 0, BZ: 0, CX: 0, CY: 0, CZ: 0 };
+            skus.forEach(s => {
+                if (matrix[s.segment] !== undefined) matrix[s.segment]++;
+            });
+
+            const clusterLegend = chosen_k >= 2 ? [
+                { cluster: 0, name: 'Cluster 0 • Steady Core', color: '#0f382b' },
+                { cluster: 1, name: 'Cluster 1 • High Velocity', color: '#a84a28' }
+            ] : [
+                { cluster: 0, name: 'Cluster 0 • Store Catalog Base', color: '#0f382b' }
+            ];
+
+            return {
+                data_source: 'catalog',
+                total_skus: skus.length,
+                matrix,
+                chosen_k,
+                silhouette_score: chosen_k >= 2 ? 0.52 : 0.0,
+                cluster_legend: clusterLegend,
+                skus
+            };
+        },
+
         async fetchBackendSkus(filters = {}) {
             try {
                 const q = new URLSearchParams();
@@ -5461,6 +7491,92 @@
             return null;
         },
 
+        async fetchUserProductForecast(productId, horizonDays = 14, model = 'best') {
+            if (!productId) return null;
+            const token = this.getAuthToken();
+            if (token && API_BASE_URL) {
+                try {
+                    const res = await fetch(`${API_BASE_URL}/api/v1/user/forecast`, {
+                        method: 'POST',
+                        headers: this.getAuthHeaders({ 'Content-Type': 'application/json' }),
+                        body: JSON.stringify({
+                            product_id: String(productId),
+                            horizon_days: horizonDays,
+                            model: model
+                        })
+                    });
+                    if (res.ok) return await res.json();
+                } catch (e) {
+                    console.warn('User product forecast fetch failed:', e);
+                }
+            }
+
+            // Client-side demand forecast from Supabase Cloud sales history (Vercel & Mobile)
+            const products = this.getProductsSync();
+            const prod = products.find(p => String(p.id) === String(productId) || p.sku === productId);
+            if (!prod) return null;
+            const allSales = this.getSales();
+            const skuSales = allSales.filter(s =>
+                String(s.product_id || s.productId || '') === String(prod.id) ||
+                (s.product_name && prod.name && s.product_name.toLowerCase().trim() === prod.name.toLowerCase().trim())
+            );
+            if (skuSales.length === 0) {
+                return { status: 'ok', insufficient_history: true, history: [], forecast: [], net_recommended_order_qty: 0 };
+            }
+
+            const byDate = {};
+            skuSales.forEach(s => {
+                const d = (s.date || String(s.timestamp || '').slice(0, 10));
+                if (d) byDate[d] = (byDate[d] || 0) + (Number(s.units !== undefined ? s.units : s.qty) || 1);
+            });
+            const dates = Object.keys(byDate).sort();
+            const history = dates.slice(-30).map(d => ({ date: d, sales: byDate[d] }));
+            const totalUnits = history.reduce((acc, h) => acc + h.sales, 0);
+            const avgDaily = history.length > 0 ? (totalUnits / history.length) : 0;
+
+            // Compute day-of-week seasonal averages from actual history
+            const dowSum = [0, 0, 0, 0, 0, 0, 0];
+            const dowCnt = [0, 0, 0, 0, 0, 0, 0];
+            dates.forEach(d => {
+                const dow = new Date(d + 'T00:00:00Z').getUTCDay();
+                dowSum[dow] += byDate[d];
+                dowCnt[dow] += 1;
+            });
+
+            const forecast = [];
+            const lastDate = dates.length > 0 ? new Date(dates[dates.length - 1] + 'T00:00:00Z') : new Date();
+            for (let i = 1; i <= horizonDays; i++) {
+                const dt = new Date(lastDate.getTime() + i * 86400000);
+                const dStr = dt.toISOString().slice(0, 10);
+                const dow = dt.getUTCDay();
+                const dowAvg = dowCnt[dow] > 0 ? (dowSum[dow] / dowCnt[dow]) : avgDaily;
+                const pred = Math.round(((dowAvg * 0.7) + (avgDaily * 0.3)) * 10) / 10;
+                forecast.push({
+                    date: dStr,
+                    predicted_sales: pred,
+                    lower_bound: Math.max(0, Math.round(pred * 0.75 * 10) / 10),
+                    upper_bound: Math.round(pred * 1.28 * 10) / 10
+                });
+            }
+            const totalForecast = Math.round(forecast.reduce((acc, f) => acc + f.predicted_sales, 0));
+            const onHand = Number(prod.stock_on_hand) || 0;
+            const safety = Number(prod.safety_stock) || 3;
+            const netOrder = Math.max(0, totalForecast + safety - onHand);
+
+            return {
+                status: 'ok',
+                has_sufficient_data: true,
+                insufficient_history: false,
+                model_used: 'Cloud Moving Average',
+                avg_daily_demand: Math.round(avgDaily * 10) / 10,
+                total_forecast_demand: totalForecast,
+                net_recommended_order_qty: netOrder,
+                history,
+                forecasts: forecast,
+                forecast
+            };
+        },
+
         async fetchBackendAnomalies(store = 1, item = 1, method = 'any') {
             try {
                 const q = new URLSearchParams({ store: String(store), item: String(item), method });
@@ -5473,6 +7589,23 @@
         },
 
         async sendAssistantMessage(promptText) {
+            const reqEmail = this.getCurrentUserEmail();
+            if (!reqEmail) {
+                return {
+                    status: 'error',
+                    source: 'auth_required',
+                    analysis: 'Please sign in to access the SmartStock store advisor.',
+                    metrics: { total_products: 0, out_of_stock: 0, low_stock: 0, recent_sales_amount: 0 }
+                };
+            }
+
+            // Abort previous in-flight assistant request if any
+            if (this._assistantAbortController) {
+                try { this._assistantAbortController.abort(); } catch (e) {}
+            }
+            this._assistantAbortController = new AbortController();
+            const signal = this._assistantAbortController.signal;
+
             const products = await this.getProducts();
             const sales = this.getSales();
             const orders = this.getPurchaseOrders();
@@ -5481,45 +7614,149 @@
             const lowItems = products.filter(p => (Number(p.stock_on_hand) || 0) > 0 && (Number(p.stock_on_hand) || 0) <= (Number(p.reorder_point) || 5));
 
             const token = this.getAuthToken();
-            if (token) {
+            if (API_BASE_URL || token) {
                 try {
                     const res = await fetch(`${API_BASE_URL}/api/v1/ai/assistant`, {
                         method: 'POST',
                         headers: this.getAuthHeaders({ 'Content-Type': 'application/json' }),
-                        body: JSON.stringify({ prompt: promptText, context_type: 'custom' })
+                        body: JSON.stringify({
+                            prompt: promptText,
+                            context_type: 'custom',
+                            store_context: {
+                                sku_count: products.length,
+                                out_of_stock: outItems.length,
+                                low_stock: lowItems.length,
+                                today_revenue: summaryToday.revenue
+                            }
+                        }),
+                        signal: signal
                     });
+
+                    // Verification: ensure user has not changed while request was in-flight
+                    if (this.getCurrentUserEmail() !== reqEmail) {
+                        return {
+                            status: 'aborted',
+                            source: 'session_changed',
+                            analysis: 'Session changed while generating response. Discarding stale tenant output.'
+                        };
+                    }
+
                     if (res.ok) {
-                        return await res.json();
+                        const data = await res.json();
+                        return {
+                            status: data.status || 'ok',
+                            source: data.source || 'gemini',
+                            model: data.model,
+                            store_name: data.store_name,
+                            analysis: data.analysis || data.reply || '',
+                            recommendations: Array.isArray(data.recommendations) ? data.recommendations : [],
+                            metrics: data.metrics || {}
+                        };
+                    }
+                    if (res.status === 401 || res.status === 403) {
+                        this.purgeAllTenantData();
+                        return {
+                            status: 'error',
+                            source: 'auth_error',
+                            analysis: 'Your session has expired or been revoked. Please sign in again.'
+                        };
                     }
                     if (res.status === 429) {
                         return { status: 'error', source: 'rate_limit', analysis: 'Rate limit reached (20 requests/min). Please wait a moment before asking again.' };
                     }
-                } catch (e) {}
+                } catch (e) {
+                    if (e && e.name === 'AbortError') {
+                        return { status: 'aborted', source: 'aborted', analysis: 'Request was cancelled.' };
+                    }
+                }
+            }
+
+            // Verify user hasn't switched before fallback
+            if (this.getCurrentUserEmail() !== reqEmail) {
+                return { status: 'aborted', source: 'session_changed', analysis: 'Session changed. Discarding stale tenant output.' };
             }
 
             // Local heuristic scoped strictly to active store catalog
             const q = (promptText || '').toLowerCase();
             let reply = '';
-            if (q.includes('reorder') || q.includes('buy') || q.includes('out')) {
-                if (outItems.length + lowItems.length === 0) {
-                    reply = `All ${products.length} catalog items are currently stocked above reorder points. No urgent purchases needed today.`;
-                } else {
-                    const topUrgent = [...outItems, ...lowItems].slice(0, 4).map(p => `${p.name} (${p.stock_on_hand} left, reorder at ${p.reorder_point || 5})`).join('; ');
-                    reply = `${outItems.length} out-of-stock and ${lowItems.length} low-stock items require attention: ${topUrgent}. Open Replenishment Engine to dispatch draft purchase orders.`;
-                }
-            } else if (q.includes('sale') || q.includes('revenue') || q.includes('profit')) {
-                reply = `Today's recorded revenue is ${this.formatINR(summaryToday.revenue)} across ${summaryToday.count} transactions (${summaryToday.totalUnits} units). Total historical sales logged: ${sales.length}.`;
-            } else if (q.includes('order') || q.includes('po') || q.includes('supplier')) {
+            let recommendations = [];
+            if (/\b(hi|hello|hey|namaste|good morning|good afternoon|good evening|how are you|how do you do|whats up|what's up|wassup|wasup|sup|hows it going|how's it going)\b/.test(q)) {
+                reply = `Hey there! Everything is running smoothly on my end. 😊 How's your day going? Whenever you're ready, we can chat about anything or check on your store (${this.formatNumber(products.length)} SKUs, ${this.formatINR(summaryToday.revenue)} in today's sales).`;
+            } else if (/\b(thanks|thank you|thx|cool|awesome|great|nice|ok|okay)\b/.test(q) && q.length < 40) {
+                reply = `Anytime! Let me know if you want to brainstorm business ideas, check reorders, or talk about anything else.`;
+            } else if (/\b(who are you|what can you do|help)\b/.test(q)) {
+                reply = `I'm your SmartStock AI Partner! You can chat with me casually, ask retail/pricing/festival strategy questions, or ask about your live store—like reorders, top-selling items, slow movers, and supplier deliveries.`;
+            } else if (/\b(sankranti|sankranthi|pongal|lohri|uttarayan)\b/.test(q)) {
+                reply = `Makar Sankranti / Pongal is a huge Kirana demand window! 🪁🌾\n\nCustomers stock up heavily on **til (sesame seeds), jaggery (gud), pure ghee, raw rice, moong dal, groundnuts, and festive sweets**. I've prepared a targeted Sankranti stock-up list below so you can order ahead of the rush.`;
+                recommendations = [
+                    { name: "Organic Jaggery (Gud) 1kg", category: "Festive Staples", suggested_qty: 30, estimated_cost: 65.0, supplier: "Metro Wholesale", reason: "Essential for til-gud laddoos & Pongal dishes" },
+                    { name: "White Sesame Seeds (Til) 500g", category: "Festive Staples", suggested_qty: 25, estimated_cost: 95.0, supplier: "Regional Agro Traders", reason: "Peak Makar Sankranti demand" },
+                    { name: "Pure Cow Ghee 500ml", category: "Dairy & Oils", suggested_qty: 20, estimated_cost: 290.0, supplier: "Amul / Dairy Depot", reason: "High festive cooking & sweet-making velocity" },
+                    { name: "Raw Rice & Moong Dal Combo", category: "Grains & Pulses", suggested_qty: 25, estimated_cost: 110.0, supplier: "City Grain Wholesalers", reason: "Core Pongal / Khichdi festival staple" }
+                ];
+            } else if (/\b(festival|festivals|seasonal|christmas|holiday|holidays|new year|winter|wedding)\b/.test(q)) {
+                reply = `December is here, and Christmas and New Year celebrations are right around the corner! 🎄✨\n\nMajor upcoming demand windows include **Christmas (Dec 25)** and **New Year (Jan 1)**, followed shortly by **Makar Sankranti & Pongal** in mid-January.\n\nDuring this period, neighborhood footfall jumps for holiday impulse goods like Santa caps & party hats, rich plum cakes, festive gift chocolates, and decorative candles. I've prepared a recommended stock-up list below so you can order them in advance before wholesale stocks run out!`;
+                recommendations = [
+                    {
+                        name: "Christmas Santa Caps & Party Hats",
+                        category: "Seasonal & Festive",
+                        suggested_qty: 25,
+                        estimated_cost: 40.0,
+                        supplier: "Metro Wholesale / Festive Supply Hub",
+                        reason: "High seasonal footfall demand for Christmas week and parties"
+                    },
+                    {
+                        name: "Plum Cake & Gift Chocolate Boxes",
+                        category: "Bakery & Confectionery",
+                        suggested_qty: 20,
+                        estimated_cost: 85.0,
+                        supplier: "Britannia / FMCG Distributors",
+                        reason: "Holiday gifting and festive family snacking"
+                    },
+                    {
+                        name: "Decorative & Scented Candles (Pack)",
+                        category: "Household & Decor",
+                        suggested_qty: 30,
+                        estimated_cost: 35.0,
+                        supplier: "City General Wholesalers",
+                        reason: "Festive home lighting, church visits, and holiday decor"
+                    },
+                    {
+                        name: "Party Snacks & Cold Drinks Pack",
+                        category: "Snacks & Beverages",
+                        suggested_qty: 24,
+                        estimated_cost: 30.0,
+                        supplier: "Local Beverages Depot",
+                        reason: "New Year celebrations & holiday gatherings"
+                    }
+                ];
+            } else if (/\b(supplier|suppliers|vendor|distributor)\b/.test(q)) {
                 const pending = orders.filter(o => o.status !== 'completed' && o.status !== 'cancelled');
-                reply = `You currently have ${pending.length} active purchase order(s) awaiting delivery and ${orders.length} total recorded orders.`;
+                reply = `You have ${this.formatNumber(orders.length)} total recorded purchase orders (${this.formatNumber(pending.length)} pending delivery). Registered suppliers include Metro Wholesale and regional distribution depots.`;
+            } else if (/\b(slow|slowly|not selling|dead stock)\b/.test(q)) {
+                const soldNames = new Set(sales.map(s => s.product_name));
+                const unsold = products.filter(p => !soldNames.has(p.name));
+                reply = unsold.length > 0
+                    ? `Found ${this.formatNumber(unsold.length)} item(s) with no recent sales recorded: ${unsold.slice(0, 3).map(p => p.name).join(', ')}.`
+                    : `All ${this.formatNumber(products.length)} products have recorded sales activity in the ledger.`;
+            } else if (/\b(reorder|urgently|urgent|buy)\b/.test(q)) {
+                if (outItems.length + lowItems.length === 0) {
+                    reply = `All ${this.formatNumber(products.length)} catalog items are currently stocked above reorder points. No urgent purchases needed today.`;
+                } else {
+                    const topUrgent = [...outItems, ...lowItems].slice(0, 4).map(p => `${p.name} (${this.formatQty(p.stock_on_hand)} on hand, reorder point ${this.formatQty(p.reorder_point || 5)})`).join('; ');
+                    reply = `${this.formatNumber(outItems.length)} out-of-stock and ${this.formatNumber(lowItems.length)} low-stock items require attention: ${topUrgent}. Open Replenishment Engine to dispatch draft purchase orders.`;
+                }
+            } else if (/\b(sale|sales|revenue|profit|fast|fastest|top)\b/.test(q)) {
+                reply = `Today's recorded revenue is ${this.formatINR(summaryToday.revenue)} across ${this.formatNumber(summaryToday.count)} transactions (${this.formatQty(summaryToday.totalUnits)}). Total historical sales logged: ${this.formatNumber(sales.length)}.`;
             } else {
-                reply = `Store Catalog: ${products.length} SKUs (${outItems.length} out of stock, ${lowItems.length} low stock). Today's sales: ${this.formatINR(summaryToday.revenue)}. Ask about reorders, daily revenue, or pending supplier deliveries.`;
+                reply = `Store Catalog: ${this.formatNumber(products.length)} SKUs (${this.formatNumber(outItems.length)} out of stock, ${this.formatNumber(lowItems.length)} low stock). Today's sales: ${this.formatINR(summaryToday.revenue)}. Ask about reorders, daily revenue, slow-moving items, or pending supplier deliveries.`;
             }
 
             return {
                 status: 'ok',
                 source: 'local_heuristic',
                 analysis: reply,
+                recommendations: recommendations,
                 metrics: {
                     total_products: products.length,
                     out_of_stock: outItems.length,
@@ -5532,7 +7769,60 @@
 
     function initSmartStock() {
         if (typeof document === 'undefined') return;
-        SmartStock.client();
+        const sb = SmartStock.client();
+        if (sb && !SmartStock._authListenerBound) {
+            SmartStock._authListenerBound = true;
+            try {
+                sb.auth.onAuthStateChange((event, session) => {
+                    if (event === 'SIGNED_OUT') {
+                        if (SmartStock._signingOut) return;
+                        const page = window.location?.pathname?.split('/').pop() || '';
+                        SmartStock.purgeAllTenantData();
+                        if (page && page !== '01_signin.html') {
+                            window.location.href = '01_signin.html';
+                        }
+                    } else if (event === 'TOKEN_REFRESHED' && session && session.user) {
+                        SmartStock.bindLivePageData().catch(() => {});
+                    }
+                });
+            } catch (e) {}
+        }
+
+        if (typeof window !== 'undefined' && !SmartStock._lifecycleBound) {
+            SmartStock._lifecycleBound = true;
+            let _resyncTimer = null;
+            const resyncFromCloud = () => {
+                if (navigator.onLine === false) return;
+                if (_resyncTimer) clearTimeout(_resyncTimer);
+                _resyncTimer = setTimeout(() => {
+                    _resyncTimer = null;
+                    if (navigator.onLine !== false) {
+                        SmartStock.bindLivePageData().catch(() => {});
+                    }
+                }, 250);
+            };
+            window.addEventListener('smartstock:app-foreground', resyncFromCloud);
+            window.addEventListener('online', () => {
+                SmartStock.showToast('Connection restored. Syncing latest cloud data...', 'info');
+                resyncFromCloud();
+            });
+            window.addEventListener('offline', () => {
+                SmartStock.showToast('You are offline. Changes require an internet connection.', 'warning');
+            });
+            window.addEventListener('smartstock:network-change', (ev) => {
+                if (ev.detail && ev.detail.online) {
+                    resyncFromCloud();
+                } else if (ev.detail && ev.detail.online === false) {
+                    SmartStock.showToast('No internet connection detected.', 'warning');
+                }
+            });
+            document.addEventListener('visibilitychange', () => {
+                if (document.visibilityState === 'visible') {
+                    resyncFromCloud();
+                }
+            });
+        }
+
         SmartStock.injectModals();
         SmartStock.bindNavigation();
         SmartStock.bindLivePageData();

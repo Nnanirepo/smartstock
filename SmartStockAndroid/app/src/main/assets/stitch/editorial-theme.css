@@ -264,6 +264,271 @@ body[data-intel="technical"] .biz-only {
   display: none !important;
 }
 
+/* ==========================================================================
+   Mobile & PWA Safe Area Responsiveness (< 1024px)
+   Apple iOS / Dynamic Island & Home Indicator Support
+   ========================================================================== */
+
+:root {
+  --sat: env(safe-area-inset-top, 0px);
+  --sab: env(safe-area-inset-bottom, 0px);
+  --sal: env(safe-area-inset-left, 0px);
+  --sar: env(safe-area-inset-right, 0px);
+  --header-height-mobile: calc(56px + var(--sat));
+  --bottom-nav-height: calc(56px + var(--sab));
+}
+
+/* Ensure smooth native kinetic scrolling and no horizontal overflow on mobile */
+html {
+  overflow-x: hidden;
+  -webkit-text-size-adjust: 100%;
+}
+
+body {
+  overflow-x: hidden;
+  width: 100%;
+  position: relative;
+  min-height: 100vh;
+  min-height: -webkit-fill-available;
+}
+
+/* 1. Top Masthead / Header Safe-Area & Hardware Compositing */
+#ed-masthead {
+  position: fixed !important;
+  top: 0 !important;
+  left: 0 !important;
+  right: 0 !important;
+  z-index: 40 !important;
+  background-color: var(--bg-surface) !important;
+  border-bottom: 1px solid var(--border-hairline) !important;
+  box-sizing: border-box !important;
+  -webkit-transform: translate3d(0, 0, 0);
+  transform: translate3d(0, 0, 0);
+  -webkit-backface-visibility: hidden;
+  backface-visibility: hidden;
+  will-change: transform;
+}
+
+@media (max-width: 1023px) {
+  #ed-masthead {
+    height: var(--header-height-mobile) !important;
+    padding-top: var(--sat) !important;
+    padding-bottom: 0 !important;
+    padding-left: max(0.75rem, var(--sal)) !important;
+    padding-right: max(0.75rem, var(--sar)) !important;
+    display: flex !important;
+    align-items: center !important;
+    justify-content: space-between !important;
+  }
+
+  /* Main content padding on mobile so content clears both top header and bottom nav */
+  .ed-main-shell {
+    padding-top: var(--header-height-mobile) !important;
+    padding-bottom: calc(var(--bottom-nav-height) + 1.25rem) !important;
+    padding-left: max(0.75rem, var(--sal)) !important;
+    padding-right: max(0.75rem, var(--sar)) !important;
+    width: 100% !important;
+    max-width: 100vw !important;
+    overflow-x: hidden !important;
+    box-sizing: border-box !important;
+  }
+
+  /* Mobile Drawer Safe Area Clearance */
+  .ed-sidebar {
+    width: min(300px, 86vw) !important;
+    padding-top: var(--sat) !important;
+    padding-bottom: var(--sab) !important;
+    z-index: 70 !important;
+    box-shadow: 0 0 32px rgba(0, 0, 0, 0.35) !important;
+    -webkit-overflow-scrolling: touch !important;
+  }
+
+  #drawer-backdrop {
+    z-index: 65 !important;
+    transition: opacity 240ms ease !important;
+  }
+  #drawer-backdrop.open {
+    opacity: 1 !important;
+    pointer-events: auto !important;
+  }
+
+  /* Hide store switcher pill in header on mobile to give full room to page title */
+  .store-pill-btn {
+    display: none !important;
+  }
+
+  /* Prevent iOS Safari auto-zoom on input focus by keeping font-size >= 16px */
+  input,
+  select,
+  textarea,
+  .ed-input {
+    font-size: 16px !important;
+  }
+
+  /* Mobile Touch Targets - Ensure interactive buttons meet 44x44px minimum */
+  button,
+  a.ed-btn-primary,
+  a.ed-btn-secondary,
+  .ed-touch-target {
+    min-height: 44px;
+    touch-action: manipulation;
+  }
+
+  /* Header icon buttons touch targets - Apple HIG 44x44px AAA compliant */
+  #ed-masthead button,
+  #ed-masthead a {
+    min-width: 44px;
+    min-height: 44px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    touch-action: manipulation;
+  }
+
+  /* Modals on mobile: stay within viewport, scroll inside, safe padding */
+  .modal-dialog,
+  #add-product-modal > div,
+  #quick-sale-modal > div,
+  #notifications-modal > div,
+  #store-switcher-modal > div,
+  #date-switcher-modal > div,
+  #edit-profile-modal > div,
+  #new-po-modal > div,
+  #add-supplier-modal > div {
+    max-height: calc(100vh - var(--sat) - var(--sab) - 2rem) !important;
+    max-height: calc(100dvh - var(--sat) - var(--sab) - 2rem) !important;
+    overflow-y: auto !important;
+    -webkit-overflow-scrolling: touch !important;
+    margin: auto !important;
+  }
+}
+
+@media (min-width: 1024px) {
+  #ed-masthead {
+    left: 256px !important;
+    height: 64px !important;
+    padding-top: 0 !important;
+    padding-left: 1.5rem !important;
+    padding-right: 1.5rem !important;
+  }
+}
+
+/* 2. Fixed Mobile Bottom Navigation Bar (z-index: 40 ensures modals at z-50/60 cleanly overlay) */
+#ed-mobile-bottom-nav {
+  position: fixed !important;
+  top: auto !important;
+  bottom: 0 !important;
+  left: 0 !important;
+  right: 0 !important;
+  touch-action: manipulation;
+  width: 100% !important;
+  max-width: 100vw !important;
+  z-index: 40 !important;
+  background-color: var(--bg-surface) !important;
+  border-top: 1px solid var(--border-hairline) !important;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: space-around !important;
+  height: var(--bottom-nav-height) !important;
+  padding-top: 0 !important;
+  padding-bottom: var(--sab) !important;
+  padding-left: max(0.25rem, var(--sal)) !important;
+  padding-right: max(0.25rem, var(--sar)) !important;
+  box-sizing: border-box !important;
+  -webkit-transform: translate3d(0, 0, 0);
+  transform: translate3d(0, 0, 0);
+  -webkit-backface-visibility: hidden;
+  backface-visibility: hidden;
+  will-change: transform;
+}
+
+@media (min-width: 1024px) {
+  #ed-mobile-bottom-nav {
+    display: none !important;
+  }
+}
+
+/* Bottom Nav Button Item Touch Target & Typography */
+#ed-mobile-bottom-nav a {
+  flex: 1 1 0% !important;
+  height: 52px !important;
+  min-height: 48px !important;
+  display: flex !important;
+  flex-direction: column !important;
+  align-items: center !important;
+  justify-content: center !important;
+  gap: 2px !important;
+  padding: 4px 0 !important;
+  text-decoration: none !important;
+  -webkit-tap-highlight-color: transparent !important;
+  touch-action: manipulation !important;
+  box-sizing: border-box !important;
+}
+
+#ed-mobile-bottom-nav a .material-symbols-outlined {
+  font-size: 22px !important;
+  line-height: 1 !important;
+}
+
+#ed-mobile-bottom-nav a span:not(.material-symbols-outlined) {
+  font-size: 11px !important;
+  line-height: 1 !important;
+  letter-spacing: -0.01em !important;
+}
+
+/* Kinetic Scrolling for Horizontal Carousels & Tables */
+.overflow-x-auto,
+.no-scrollbar {
+  -webkit-overflow-scrolling: touch;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+/* POS Payment and Category Buttons on Mobile */
+.pos-pay-btn {
+  min-height: 38px;
+  min-width: 58px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  touch-action: manipulation;
+}
+
+@media (max-width: 640px) {
+  .seg-cell {
+    padding: 0.5rem 0.25rem !important;
+    font-size: 11px !important;
+  }
+}
+
+/* Sticky Action Bars on Mobile (e.g., Replenishment Order Selected Bar) */
+@media (max-width: 1023px) {
+  #replenish-bottom-bar {
+    position: fixed !important;
+    bottom: var(--bottom-nav-height) !important;
+    left: 0 !important;
+    right: 0 !important;
+    z-index: 45 !important;
+    -webkit-transform: translate3d(0, 0, 0);
+    transform: translate3d(0, 0, 0);
+    padding-bottom: 0.5rem !important;
+  }
+}
+
+/* Safe Area Utility Helper for Standalone Pages (like 01_signin.html) */
+.pt-safe {
+  padding-top: max(1.25rem, env(safe-area-inset-top, 0px)) !important;
+}
+.pb-safe {
+  padding-bottom: max(1.25rem, env(safe-area-inset-bottom, 0px)) !important;
+}
+
 /* Dark-mode overrides for legacy Tailwind utility classes injected inside modals/dynamic sections */
 html.dark .bg-surface-container-lowest,
 [data-theme="dark"] .bg-surface-container-lowest {

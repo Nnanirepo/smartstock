@@ -3,6 +3,17 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <!-- Progressive Web App & iOS Home Screen Metadata -->
+  <link rel=manifest href="../manifest.webmanifest">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="SmartStock">
+  <link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+  <link rel="icon" type="image/png" sizes="192x192" href="../assets/icon-192.png">
+  <link rel="icon" type="image/png" sizes="512x512" href="../assets/icon-512.png">
+  <link rel="icon" type="image/svg+xml" href="../assets/smartstock-logo.svg">
+  <meta name="theme-color" content="#0B3127">
   <title>SmartStock — Store Settings &amp; Preferences</title>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,600;1,6..72,400&family=Hanken+Grotesk:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@20..48,100..700,0..1,-50..200">
   <script src="https://cdn.tailwindcss.com"></script>
@@ -43,8 +54,9 @@
     })();
   </script>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-  <script src="../smartstock-bridge.js"></script>
+  <script src="../smartstock-bridge.js?v=2.8"></script>
   <script src="../editorial-shell.js"></script>
+  <script src="../migration-center.js?v=2.8"></script>
 </head>
 <body class="min-h-screen antialiased">
 
@@ -58,10 +70,16 @@
             <span class="ed-kicker">Store Account &amp; System Preferences</span>
             <h2 class="font-editorial text-2xl sm:text-3xl font-semibold mt-0.5" style="color:var(--text-primary);">Settings &amp; Merchant Profile</h2>
           </div>
-          <button type="button" onclick="SmartStock.openStoreSwitcherModal()" class="ed-btn-secondary text-xs">
-            <span class="material-symbols-outlined text-[17px]">swap_horiz</span>
-            <span>Switch Store Register</span>
-          </button>
+          <div class="flex items-center gap-2">
+            <a href="13_diagnostics.html" class="ed-btn-secondary text-xs">
+              <span class="material-symbols-outlined text-[17px]">network_check</span>
+              <span>Cloud Diagnostics</span>
+            </a>
+            <button type="button" onclick="SmartStock.openStoreSwitcherModal()" class="ed-btn-secondary text-xs">
+              <span class="material-symbols-outlined text-[17px]">swap_horiz</span>
+              <span>Switch Store Register</span>
+            </button>
+          </div>
         </section>
 
         <!-- Two-Column Settings Grid -->
@@ -190,9 +208,9 @@
             <section class="ed-sheet p-5 space-y-2.5">
               <h3 class="font-editorial text-lg font-semibold" style="color:var(--text-primary);">Data, Sample Catalog &amp; Session</h3>
 
-              <button type="button" onclick="SmartStock.exportCurrentInventory()" class="ed-btn-secondary w-full justify-start text-xs">
+              <button type="button" onclick="SmartStockMigration.openExportModal()" class="ed-btn-secondary w-full justify-start text-xs">
                 <span class="material-symbols-outlined text-[17px]">download</span>
-                <span>Download Catalog Backup (CSV)</span>
+                <span>Open Data Export &amp; Backup Center</span>
               </button>
               <button type="button" onclick="SmartStock.openImportModal()" class="ed-btn-secondary w-full justify-start text-xs">
                 <span class="material-symbols-outlined text-[17px]">upload_file</span>

@@ -250,10 +250,10 @@
         const amt = Number(po.total_amount ?? po.total_cost) || 0;
         const badgeClass = st === 'completed'
           ? 'ed-badge-success'
-          : (st === 'cancelled' ? 'ed-badge-danger' : (st === 'in_transit' ? 'ed-badge-warning' : 'ed-badge-neutral'));
+          : (st === 'cancelled' ? 'ed-badge-danger' : (st === 'in_transit' || st === 'draft' || st === 'pending' ? 'ed-badge-warning' : 'ed-badge-neutral'));
         const badgeLabel = st === 'completed'
           ? 'Completed • Stocked'
-          : (st === 'cancelled' ? 'Cancelled' : (st === 'in_transit' ? 'In Transit' : 'Ordered'));
+          : (st === 'cancelled' ? 'Cancelled' : (st === 'in_transit' ? 'In Transit' : (st === 'draft' ? 'Draft' : (st === 'pending' ? 'Pending' : 'Ordered'))));
 
         const itemsHtml = Array.isArray(po.items) && po.items.length > 0
           ? po.items.map(function(it) {
@@ -267,7 +267,13 @@
           : `<li class="text-xs" style="color:var(--text-secondary);">Single-batch order summary</li>`;
 
         let actionButtons = '';
-        if (st === 'ordered') {
+        if (st === 'draft' || st === 'pending') {
+          actionButtons = `
+            <button type="button" onclick="handleStatusAdvance('${poIdAttr}', 'ordered')" class="ed-btn-secondary py-1.5 px-3 text-xs">Send / Mark Ordered</button>
+            <button type="button" onclick="SmartStock.receivePO('${poIdAttr}')" class="ed-btn-primary py-1.5 px-3 text-xs">Receive Stock Now</button>
+            <button type="button" onclick="handleStatusAdvance('${poIdAttr}', 'cancelled')" class="ed-btn-secondary py-1.5 px-3 text-xs" style="color:var(--status-danger);">Cancel</button>
+          `;
+        } else if (st === 'ordered') {
           actionButtons = `
             <button type="button" onclick="handleStatusAdvance('${poIdAttr}', 'in_transit')" class="ed-btn-secondary py-1.5 px-3 text-xs">Mark In Transit</button>
             <button type="button" onclick="SmartStock.receivePO('${poIdAttr}')" class="ed-btn-primary py-1.5 px-3 text-xs">Receive Stock Now</button>

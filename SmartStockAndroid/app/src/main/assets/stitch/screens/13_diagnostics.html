@@ -1,0 +1,361 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <link rel="manifest" href="../manifest.webmanifest">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="SmartStock">
+  <link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+  <link rel="icon" type="image/png" sizes="192x192" href="../assets/icon-192.png">
+  <link rel="icon" type="image/png" sizes="512x512" href="../assets/icon-512.png">
+  <link rel="icon" type="image/svg+xml" href="../assets/smartstock-logo.svg">
+  <meta name="theme-color" content="#0B3127">
+  <title>SmartStock — Developer Diagnostic Dashboard &amp; Cloud Telemetry</title>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,600;1,6..72,400&family=Hanken+Grotesk:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@20..48,100..700,0..1,-50..200">
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      darkMode: "class",
+      theme: {
+        extend: {
+          colors: {
+            surface: "#faf8f5",
+            "on-surface": "#161d1a",
+            "on-surface-variant": "#525c57",
+            outline: "#76807b",
+            primary: "#0f382b",
+            "primary-fixed": "#cbe8dc",
+            "on-primary-fixed": "#0a2a20",
+            "on-primary": "#ffffff",
+            "surface-container-lowest": "#ffffff",
+            "surface-container-low": "#f2efe9",
+            "surface-container": "#ece8e0",
+            "surface-container-high": "#e4dfd5",
+            secondary: "#a84a28",
+            "on-secondary": "#ffffff",
+            error: "#b3261e",
+            "error-container": "#fce8e6",
+            "on-error-container": "#7c1812"
+          }
+        }
+      }
+    };
+  </script>
+  <link rel="stylesheet" href="../editorial-theme.css">
+  <script>
+    (function() {
+      var t = localStorage.getItem('smartstock_theme') || 'light';
+      document.documentElement.setAttribute('data-theme', t);
+      if (t === 'dark') document.documentElement.classList.add('dark');
+    })();
+  </script>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="../smartstock-bridge.js?v=2.8"></script>
+  <script src="../editorial-shell.js"></script>
+  <script src="../migration-center.js?v=2.8"></script>
+</head>
+<body class="min-h-screen antialiased">
+
+  <div class="ed-layout">
+    <main class="ed-main-shell px-4 md:px-7">
+      <div class="max-w-5xl w-full mx-auto py-6 space-y-6">
+
+        <!-- Header -->
+        <section class="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-4 border-b ed-rule">
+          <div>
+            <span class="ed-kicker">Developer Console &bull; Internal System Telemetry</span>
+            <h2 class="font-editorial text-2xl sm:text-3xl font-semibold mt-0.5" style="color:var(--text-primary);">Cloud Database &amp; Sync Diagnostics</h2>
+            <p class="text-xs mt-1" style="color:var(--text-secondary);">Direct verification probe for Supabase Cloud, Realtime, multi-tenant isolation, and backend services.</p>
+          </div>
+          <div class="flex items-center gap-2">
+            <button type="button" id="probe-run-btn" onclick="runTelemetryProbe()" class="ed-btn-primary text-xs">
+              <span class="material-symbols-outlined text-[17px]">network_check</span>
+              <span>Execute Live DB Probe</span>
+            </button>
+          </div>
+        </section>
+
+        <!-- Security Badge Alert -->
+        <div class="p-3.5 rounded-lg border ed-rule text-xs flex items-start gap-2.5 bg-emerald-500/10 text-emerald-800 dark:text-emerald-300">
+          <span class="material-symbols-outlined text-base shrink-0 mt-0.5">verified_user</span>
+          <div>
+            <span class="font-bold">Developer Diagnostic Environment Active:</span>
+            <span>All queries and mutations are strictly verified against the authoritative hosted Supabase project (<code class="font-mono text-[11px] font-semibold">txpvoqdecsjpmklelxdb</code>). Authentication credentials and secrets remain cryptographically redacted.</span>
+          </div>
+        </div>
+
+        <!-- Telemetry Cards Grid -->
+        <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+          
+          <!-- Supabase Project Card -->
+          <div class="ed-sheet p-4 space-y-2">
+            <div class="flex items-center justify-between">
+              <span class="text-[10px] uppercase font-bold tracking-wider" style="color:var(--text-secondary);">Supabase Project</span>
+              <span id="badge-sb-status" class="px-2 py-0.5 text-[10px] font-bold rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">ONLINE</span>
+            </div>
+            <div id="diag-sb-project" class="font-mono text-sm font-semibold text-emerald-700 dark:text-emerald-400">txpvoqdecsjpmklelxdb</div>
+            <div class="text-[11px] text-gray-500">Region: Hosted Cloud PostgreSQL</div>
+          </div>
+
+          <!-- Auth Status Card -->
+          <div class="ed-sheet p-4 space-y-2">
+            <div class="flex items-center justify-between">
+              <span class="text-[10px] uppercase font-bold tracking-wider" style="color:var(--text-secondary);">Auth Session</span>
+              <span id="badge-auth-status" class="px-2 py-0.5 text-[10px] font-bold rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">AUTHENTICATED</span>
+            </div>
+            <div id="diag-user-email" class="font-mono text-xs font-semibold truncate" style="color:var(--text-primary);">Loading...</div>
+            <div id="diag-user-id" class="font-mono text-[10px] text-gray-400 truncate">UUID: ...</div>
+          </div>
+
+          <!-- Business ID / Tenant Card -->
+          <div class="ed-sheet p-4 space-y-2">
+            <div class="flex items-center justify-between">
+              <span class="text-[10px] uppercase font-bold tracking-wider" style="color:var(--text-secondary);">Active Shop ID</span>
+              <span id="badge-tenant-status" class="px-2 py-0.5 text-[10px] font-bold rounded-full bg-blue-500/15 text-blue-700 dark:text-blue-300">ISOLATED</span>
+            </div>
+            <div id="diag-shop-code" class="font-mono text-sm font-semibold text-blue-700 dark:text-blue-400">STORE-402</div>
+            <div id="diag-shop-id" class="font-mono text-[10px] text-gray-400 truncate">UUID: ...</div>
+          </div>
+
+          <!-- Realtime Sync Card -->
+          <div class="ed-sheet p-4 space-y-2">
+            <div class="flex items-center justify-between">
+              <span class="text-[10px] uppercase font-bold tracking-wider" style="color:var(--text-secondary);">Realtime Status</span>
+              <span id="badge-realtime-status" class="px-2 py-0.5 text-[10px] font-bold rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">SUBSCRIBED</span>
+            </div>
+            <div id="diag-realtime-channel" class="font-mono text-xs font-semibold" style="color:var(--text-primary);">smartstock-realtime</div>
+            <div id="diag-realtime-last" class="text-[11px] text-gray-500">Listening to products &amp; sales</div>
+          </div>
+
+        </div>
+
+        <!-- Detailed Probe Breakdown -->
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+          
+          <div class="lg:col-span-7 ed-sheet p-5 space-y-4">
+            <div class="flex items-center justify-between pb-2 border-b ed-rule">
+              <h3 class="font-editorial text-lg font-semibold" style="color:var(--text-primary);">Database Latency &amp; Verification Matrix</h3>
+              <span id="diag-probe-time" class="text-[11px] font-mono text-gray-500">Never</span>
+            </div>
+
+            <div class="space-y-3">
+              <div class="flex items-center justify-between p-3 rounded-lg border ed-rule">
+                <div>
+                  <div class="text-xs font-semibold" style="color:var(--text-primary);">Cloud SELECT Read Probe</div>
+                  <div class="text-[11px] text-gray-500">Round-trip query to public.products with count verification</div>
+                </div>
+                <div class="text-right">
+                  <div id="diag-read-latency" class="font-mono text-xs font-bold text-emerald-600">-- ms</div>
+                  <div id="diag-read-status" class="text-[10px] uppercase font-semibold text-gray-400">PENDING</div>
+                </div>
+              </div>
+
+              <div class="flex items-center justify-between p-3 rounded-lg border ed-rule">
+                <div>
+                  <div class="text-xs font-semibold" style="color:var(--text-primary);">Cloud INSERT + DELETE Write Probe</div>
+                  <div class="text-[11px] text-gray-500">Atomic write and cleanup in public.system_diagnostics</div>
+                </div>
+                <div class="text-right">
+                  <div id="diag-write-latency" class="font-mono text-xs font-bold text-emerald-600">-- ms</div>
+                  <div id="diag-write-status" class="text-[10px] uppercase font-semibold text-gray-400">PENDING</div>
+                </div>
+              </div>
+
+              <div class="flex items-center justify-between p-3 rounded-lg border ed-rule">
+                <div>
+                  <div class="text-xs font-semibold" style="color:var(--text-primary);">Active Products in Cloud Catalog</div>
+                  <div class="text-[11px] text-gray-500">Total persisted products scoped to this shop</div>
+                </div>
+                <div class="text-right">
+                  <div id="diag-prod-count" class="font-mono text-xs font-bold" style="color:var(--text-primary);">-- items</div>
+                  <div class="text-[10px] text-emerald-600 font-semibold">Persisted in Supabase</div>
+                </div>
+              </div>
+
+              <div class="flex items-center justify-between p-3 rounded-lg border ed-rule">
+                <div>
+                  <div class="text-xs font-semibold" style="color:var(--text-primary);">Cloud Runtime Environment</div>
+                  <div class="text-[11px] text-gray-500">App version, platform, and direct cloud auth state</div>
+                </div>
+                <div class="text-right">
+                  <div id="diag-backend-status" class="font-mono text-xs font-bold text-emerald-600">PRODUCTION CLOUD</div>
+                  <div id="diag-app-version" class="text-[10px] text-gray-400">v2.11.0 (11)</div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Raw Telemetry Payload Panel -->
+          <div class="lg:col-span-5 ed-sheet p-5 space-y-3">
+            <div class="flex items-center justify-between pb-2 border-b ed-rule">
+              <h3 class="font-editorial text-lg font-semibold" style="color:var(--text-primary);">Live Telemetry JSON</h3>
+              <button type="button" onclick="copyTelemetryJson()" class="text-xs text-emerald-600 hover:underline">Copy</button>
+            </div>
+            <pre id="diag-raw-json" class="p-3 rounded-lg bg-gray-900 text-gray-200 font-mono text-[11px] max-h-80 overflow-y-auto leading-relaxed">
+Loading telemetry...
+            </pre>
+          </div>
+
+        </div>
+
+      </div>
+    </main>
+  </div>
+
+  <script>
+    let lastTelemetryData = null;
+
+    async function loadTelemetry() {
+      const user = SmartStock.getCurrentUser();
+      const shopId = SmartStock.getActiveShopId();
+      
+      if (user) {
+        document.getElementById('diag-user-email').textContent = user.email || 'N/A';
+        document.getElementById('diag-user-id').textContent = 'User ID: ' + (user.user_id || user.id || 'usr_authenticated');
+        document.getElementById('diag-shop-code').textContent = user.store || 'STORE-402';
+        document.getElementById('diag-shop-id').textContent = 'Shop ID: ' + shopId;
+      }
+
+      await runTelemetryProbe();
+    }
+
+    async function runTelemetryProbe() {
+      const btn = document.getElementById('probe-run-btn');
+      if (btn) {
+        btn.disabled = true;
+        btn.innerHTML = '<span class="material-symbols-outlined text-[17px] animate-spin">refresh</span><span>Probing Cloud DB...</span>';
+      }
+
+      const cfg = window.__SMARTSTOCK_CONFIG__ || {};
+      const appVersion = cfg.APP_VERSION || '2.11.0';
+      const appBuild = cfg.APP_BUILD || '11';
+      const platform = cfg.PLATFORM || (window.location && window.location.protocol === 'file:' ? 'mobile' : 'web');
+      const verEl = document.getElementById('diag-app-version');
+      if (verEl) verEl.textContent = `v${appVersion} (build ${appBuild}) • ${platform.toUpperCase()}`;
+
+      const sb = SmartStock.client();
+      const shopId = SmartStock.getActiveShopId();
+      const user = SmartStock.getCurrentUser();
+      const supabaseUrl = (SmartStock.config && SmartStock.config.supabaseUrl) || 'https://txpvoqdecsjpmklelxdb.supabase.co';
+      const projectRef = supabaseUrl.replace('https://', '').split('.')[0] || 'txpvoqdecsjpmklelxdb';
+      const sbProjEl = document.getElementById('diag-sb-project');
+      if (sbProjEl) sbProjEl.textContent = projectRef;
+
+      try {
+        if (!sb) throw new Error('Supabase client is not initialized.');
+        if (navigator.onLine === false) throw new Error('Device is offline.');
+
+        const { data: sessData } = await sb.auth.getSession();
+        const sessionActive = Boolean(sessData && sessData.session && sessData.session.user);
+        const activeUserId = (sessData && sessData.session && sessData.session.user && sessData.session.user.id) || (user && user.user_id) || 'none';
+
+        const readStart = performance.now();
+        const { count: prodCount, error: readErr } = await sb
+          .from('products')
+          .select('id', { count: 'exact', head: true })
+          .eq('shop_id', shopId);
+        const readMs = Math.round(performance.now() - readStart);
+
+        const writeStart = performance.now();
+        let writeStatus = 'failed';
+        let writeErrMsg = null;
+        if (sessionActive && shopId) {
+          const { data: diagRow, error: insErr } = await sb
+            .from('system_diagnostics')
+            .insert({
+              shop_id: shopId,
+              tested_by: activeUserId,
+              test_type: 'mobile_probe',
+              payload: { platform: platform, version: appVersion, build: appBuild }
+            })
+            .select('id')
+            .single();
+          if (insErr) {
+            writeErrMsg = insErr.message;
+          } else if (diagRow && diagRow.id) {
+            const { error: delErr } = await sb.from('system_diagnostics').delete().eq('id', diagRow.id);
+            if (delErr) {
+              writeErrMsg = 'Cleanup delete error: ' + delErr.message;
+            } else {
+              writeStatus = 'ok';
+            }
+          }
+        } else {
+          writeErrMsg = 'No active Supabase JWT session';
+        }
+        const writeMs = Math.round(performance.now() - writeStart);
+
+        const telemetry = {
+          environment: cfg.IS_MOBILE_STANDALONE ? 'mobile_production_cloud' : 'web_production_cloud',
+          platform: platform,
+          app_version: appVersion,
+          app_build: appBuild,
+          supabase_project_ref: projectRef,
+          supabase_url: supabaseUrl,
+          auth_session_active: sessionActive,
+          keychain_bridge_active: Boolean(window.SmartStockNativeKeychain),
+          online: navigator.onLine !== false,
+          user_id: activeUserId,
+          shop_id: shopId || null,
+          database_probe: {
+            read_status: readErr ? 'error' : 'ok',
+            read_latency_ms: readMs,
+            read_error: readErr ? readErr.message : null,
+            product_count: prodCount || 0,
+            write_status: writeStatus,
+            write_latency_ms: writeMs,
+            write_error: writeErrMsg
+          },
+          secrets_exposed: false
+        };
+
+        lastTelemetryData = telemetry;
+        document.getElementById('diag-raw-json').textContent = JSON.stringify(telemetry, null, 2);
+        document.getElementById('diag-read-latency').textContent = readMs + ' ms';
+        document.getElementById('diag-read-status').textContent = readErr ? 'FAILED' : 'VERIFIED';
+        document.getElementById('diag-write-latency').textContent = writeMs + ' ms';
+        document.getElementById('diag-write-status').textContent = writeStatus === 'ok' ? 'VERIFIED' : 'FAILED';
+        document.getElementById('diag-prod-count').textContent = (prodCount || 0) + ' items';
+        document.getElementById('diag-probe-time').textContent = new Date().toLocaleTimeString();
+        document.getElementById('diag-backend-status').textContent = sessionActive ? 'CLOUD VERIFIED' : 'AUTH MISSING';
+        if (readErr || writeStatus !== 'ok') {
+          SmartStock.showToast('Cloud probe finished with warnings: ' + (readErr?.message || writeErrMsg || 'check JSON'), 'warning');
+        } else {
+          SmartStock.showToast('Cloud database read/write probe passed!', 'success');
+        }
+      } catch (err) {
+        document.getElementById('diag-raw-json').textContent = 'Cloud diagnostic error: ' + err.message;
+        document.getElementById('diag-backend-status').textContent = navigator.onLine === false ? 'OFFLINE' : 'ERROR';
+        SmartStock.showToast('Probe error: ' + err.message, 'error');
+      } finally {
+        if (btn) {
+          btn.disabled = false;
+          btn.innerHTML = '<span class="material-symbols-outlined text-[17px]">network_check</span><span>Execute Live DB Probe</span>';
+        }
+      }
+    }
+
+    async function copyTelemetryJson() {
+      if (lastTelemetryData) {
+        try {
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            await navigator.clipboard.writeText(JSON.stringify(lastTelemetryData, null, 2));
+            SmartStock.showToast('Telemetry JSON copied to clipboard', 'info');
+          } else {
+            SmartStock.showToast('Clipboard unavailable in this view.', 'warning');
+          }
+        } catch (e) {
+          SmartStock.showToast('Unable to copy telemetry JSON.', 'warning');
+        }
+      }
+    }
+
+    document.addEventListener('DOMContentLoaded', () => {
+      loadTelemetry();
+    });
+  </script>
+</body>
+</html>

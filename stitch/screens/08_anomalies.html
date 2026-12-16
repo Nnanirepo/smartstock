@@ -207,9 +207,9 @@
 
       if (intelMode === 'business' && window.SmartStock && SmartStock.getAuthToken && SmartStock.getAuthToken()) {
         try {
-          const base = SmartStock.config?.apiBaseUrl || 'http://localhost:8000';
-          const res = await fetch(`${base}/api/v1/user/anomalies`, { headers: SmartStock.getAuthHeaders() });
-          if (res.ok) {
+          const base = (SmartStock.config && SmartStock.config.apiBaseUrl) || '';
+          const res = base ? await fetch(`${base}/api/v1/user/anomalies`, { headers: SmartStock.getAuthHeaders() }) : null;
+          if (res && res.ok) {
             const payload = await res.json();
             const storeRows = Array.isArray(payload.anomalies) ? payload.anomalies : [];
             rows = storeRows.map(a => ({
@@ -233,10 +233,58 @@
       }
 
       if (!usingStoreAnomalies) {
-        rows = await SmartStock.fetchBackendAnomalies(store, item, method);
-        live = Array.isArray(rows);
-        if (!live) {
-          rows = (intelMode === 'technical') ? offlineSampleAnomalies(store, item, method) : [];
+        const sales = (window.SmartStock && SmartStock.getSales) ? SmartStock.getSales() : [];
+        if (Array.isArray(sales) && sales.length >= 2) {
+          const byProdDate = {};
+          sales.forEach(s => {
+            const d = (s.date || String(s.timestamp || '').slice(0, 10));
+            if (!d) return;
+            const pName = s.product_name || s.name || s.sku || 'Store Item';
+            if (!byProdDate[pName]) byProdDate[pName] = {};
+            byProdDate[pName][d] = (byProdDate[pName][d] || 0) + (Number(s.units !== undefined ? s.units : s.qty) || 1);
+          });
+          rows = [];
+          Object.entries(byProdDate).forEach(([pName, dateMap]) => {
+            const dates = Object.keys(dateMap).sort();
+            const vals = dates.map(d => dateMap[d]);
+            if (vals.length === 0) return;
+            const mean = vals.reduce((a, b) => a + b, 0) / vals.length;
+            const std = Math.sqrt(vals.reduce((a, b) => a + Math.pow(b - mean, 2), 0) / vals.length) || 1;
+            const sorted = [...vals].sort((a, b) => a - b);
+            const q1 = sorted[Math.floor(sorted.length * 0.25)] || 0;
+            const q3 = sorted[Math.floor(sorted.length * 0.75)] || 0;
+            const iqr = q3 - q1;
+            const upper = q3 + 1.5 * iqr;
+            dates.forEach(d => {
+              const v = dateMap[d];
+              const z = (v - mean) / std;
+              const zf = (Math.abs(z) >= 2.0 || (vals.length === 1 && v >= 15)) ? 1 : 0;
+              const iqf = (v > upper && v >= Math.max(8, mean * 2.5)) ? 1 : 0;
+              const isSpike = zf === 1 || iqf === 1;
+              if (!isSpike) return;
+              if (method === 'z' && zf !== 1) return;
+              if (method === 'iqr' && iqf !== 1) return;
+              rows.push({
+                date: d,
+                sales: v,
+                z_score: z,
+                z_flag: zf,
+                iqr_flag: iqf,
+                product_name: pName,
+                explanation: z >= 0 ? `Demand spike (${v} units vs avg ${mean.toFixed(1)})` : `Unusual drop (${v} units vs avg ${mean.toFixed(1)})`,
+                severity: (zf && iqf) || v >= Math.max(20, mean * 4) ? 'high' : 'medium'
+              });
+            });
+          });
+          rows.sort((a, b) => (b.date > a.date ? 1 : b.date < a.date ? -1 : b.sales - a.sales));
+          live = true;
+          usingStoreAnomalies = true;
+        } else {
+          rows = await SmartStock.fetchBackendAnomalies(store, item, method);
+          live = Array.isArray(rows);
+          if (!live) {
+            rows = (intelMode === 'technical') ? offlineSampleAnomalies(store, item, method) : [];
+          }
         }
       }
 

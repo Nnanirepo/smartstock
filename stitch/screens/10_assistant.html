@@ -264,7 +264,7 @@
         if (msg.source === 'gemini' || (msg.source && msg.source.startsWith('gemini'))) {
           srcLabel = msg.model ? `Gemini (${msg.model})` : 'Gemini Server Proxy';
         } else if (msg.source === 'local_heuristic') {
-          srcLabel = 'Local Store Engine (Fallback)';
+          srcLabel = 'Built-in Store Intelligence';
         } else if (msg.source === 'rate_limit') {
           srcLabel = 'Rate Limit Guard';
         }

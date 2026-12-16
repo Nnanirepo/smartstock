@@ -53,9 +53,9 @@
     })();
   </script>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-  <script src="../smartstock-bridge.js?v=2.2"></script>
+  <script src="../smartstock-bridge.js?v=2.8"></script>
   <script src="../editorial-shell.js"></script>
-  <script src="../migration-center.js"></script>
+  <script src="../migration-center.js?v=2.8"></script>
 </head>
 <body class="min-h-screen antialiased">
 
@@ -177,12 +177,12 @@
 
               <div class="flex items-center justify-between p-3 rounded-lg border ed-rule">
                 <div>
-                  <div class="text-xs font-semibold" style="color:var(--text-primary);">FastAPI Backend Health</div>
-                  <div class="text-[11px] text-gray-500">AI analytical server on port 8000</div>
+                  <div class="text-xs font-semibold" style="color:var(--text-primary);">Cloud Runtime Environment</div>
+                  <div class="text-[11px] text-gray-500">App version, platform, and direct cloud auth state</div>
                 </div>
                 <div class="text-right">
-                  <div id="diag-backend-status" class="font-mono text-xs font-bold text-emerald-600">ONLINE</div>
-                  <div class="text-[10px] text-gray-400">Models Loaded: YES</div>
+                  <div id="diag-backend-status" class="font-mono text-xs font-bold text-emerald-600">PRODUCTION CLOUD</div>
+                  <div id="diag-app-version" class="text-[10px] text-gray-400">v2.11.0 (11)</div>
                 </div>
               </div>
             </div>
@@ -229,37 +229,106 @@ Loading telemetry...
         btn.innerHTML = '<span class="material-symbols-outlined text-[17px] animate-spin">refresh</span><span>Probing Cloud DB...</span>';
       }
 
-      const token = SmartStock.getAuthToken();
-      const base = (SmartStock.config && SmartStock.config.apiBaseUrl) || 'http://localhost:8000';
+      const cfg = window.__SMARTSTOCK_CONFIG__ || {};
+      const appVersion = cfg.APP_VERSION || '2.11.0';
+      const appBuild = cfg.APP_BUILD || '11';
+      const platform = cfg.PLATFORM || (window.location && window.location.protocol === 'file:' ? 'mobile' : 'web');
+      const verEl = document.getElementById('diag-app-version');
+      if (verEl) verEl.textContent = `v${appVersion} (build ${appBuild}) • ${platform.toUpperCase()}`;
+
+      const sb = SmartStock.client();
+      const shopId = SmartStock.getActiveShopId();
+      const user = SmartStock.getCurrentUser();
+      const supabaseUrl = (SmartStock.config && SmartStock.config.supabaseUrl) || 'https://txpvoqdecsjpmklelxdb.supabase.co';
+      const projectRef = supabaseUrl.replace('https://', '').split('.')[0] || 'txpvoqdecsjpmklelxdb';
+      const sbProjEl = document.getElementById('diag-sb-project');
+      if (sbProjEl) sbProjEl.textContent = projectRef;
 
       try {
-        const resp = await fetch(`${base}/api/v1/diagnostics/telemetry`, {
-          headers: token ? { 'Authorization': `Bearer ${token}` } : {}
-        });
+        if (!sb) throw new Error('Supabase client is not initialized.');
+        if (navigator.onLine === false) throw new Error('Device is offline.');
 
-        if (resp.ok) {
-          const data = await resp.json();
-          lastTelemetryData = data;
-          document.getElementById('diag-raw-json').textContent = JSON.stringify(data, null, 2);
+        const { data: sessData } = await sb.auth.getSession();
+        const sessionActive = Boolean(sessData && sessData.session && sessData.session.user);
+        const activeUserId = (sessData && sessData.session && sessData.session.user && sessData.session.user.id) || (user && user.user_id) || 'none';
 
-          const probe = data.database_probe || {};
-          document.getElementById('diag-read-latency').textContent = (probe.read_latency_ms || 0) + ' ms';
-          document.getElementById('diag-read-status').textContent = probe.read_status === 'ok' ? 'VERIFIED' : 'FAILED';
-          document.getElementById('diag-write-latency').textContent = (probe.write_latency_ms || 0) + ' ms';
-          document.getElementById('diag-write-status').textContent = probe.write_status === 'ok' ? 'VERIFIED' : 'FAILED';
-          document.getElementById('diag-prod-count').textContent = (probe.product_count || 0) + ' items';
-          document.getElementById('diag-probe-time').textContent = new Date().toLocaleTimeString();
+        const readStart = performance.now();
+        const { count: prodCount, error: readErr } = await sb
+          .from('products')
+          .select('id', { count: 'exact', head: true })
+          .eq('shop_id', shopId);
+        const readMs = Math.round(performance.now() - readStart);
 
-          if (data.associated_shop) {
-            document.getElementById('diag-shop-code').textContent = data.associated_shop.store_code || data.associated_shop.name;
-            document.getElementById('diag-shop-id').textContent = 'Shop ID: ' + data.associated_shop.id;
+        const writeStart = performance.now();
+        let writeStatus = 'failed';
+        let writeErrMsg = null;
+        if (sessionActive && shopId) {
+          const { data: diagRow, error: insErr } = await sb
+            .from('system_diagnostics')
+            .insert({
+              shop_id: shopId,
+              tested_by: activeUserId,
+              test_type: 'mobile_probe',
+              payload: { platform: platform, version: appVersion, build: appBuild }
+            })
+            .select('id')
+            .single();
+          if (insErr) {
+            writeErrMsg = insErr.message;
+          } else if (diagRow && diagRow.id) {
+            const { error: delErr } = await sb.from('system_diagnostics').delete().eq('id', diagRow.id);
+            if (delErr) {
+              writeErrMsg = 'Cleanup delete error: ' + delErr.message;
+            } else {
+              writeStatus = 'ok';
+            }
           }
-          SmartStock.showToast('Cloud database read/write probe passed!', 'success');
         } else {
-          document.getElementById('diag-raw-json').textContent = 'Telemetry request returned HTTP ' + resp.status;
+          writeErrMsg = 'No active Supabase JWT session';
+        }
+        const writeMs = Math.round(performance.now() - writeStart);
+
+        const telemetry = {
+          environment: cfg.IS_MOBILE_STANDALONE ? 'mobile_production_cloud' : 'web_production_cloud',
+          platform: platform,
+          app_version: appVersion,
+          app_build: appBuild,
+          supabase_project_ref: projectRef,
+          supabase_url: supabaseUrl,
+          auth_session_active: sessionActive,
+          keychain_bridge_active: Boolean(window.SmartStockNativeKeychain),
+          online: navigator.onLine !== false,
+          user_id: activeUserId,
+          shop_id: shopId || null,
+          database_probe: {
+            read_status: readErr ? 'error' : 'ok',
+            read_latency_ms: readMs,
+            read_error: readErr ? readErr.message : null,
+            product_count: prodCount || 0,
+            write_status: writeStatus,
+            write_latency_ms: writeMs,
+            write_error: writeErrMsg
+          },
+          secrets_exposed: false
+        };
+
+        lastTelemetryData = telemetry;
+        document.getElementById('diag-raw-json').textContent = JSON.stringify(telemetry, null, 2);
+        document.getElementById('diag-read-latency').textContent = readMs + ' ms';
+        document.getElementById('diag-read-status').textContent = readErr ? 'FAILED' : 'VERIFIED';
+        document.getElementById('diag-write-latency').textContent = writeMs + ' ms';
+        document.getElementById('diag-write-status').textContent = writeStatus === 'ok' ? 'VERIFIED' : 'FAILED';
+        document.getElementById('diag-prod-count').textContent = (prodCount || 0) + ' items';
+        document.getElementById('diag-probe-time').textContent = new Date().toLocaleTimeString();
+        document.getElementById('diag-backend-status').textContent = sessionActive ? 'CLOUD VERIFIED' : 'AUTH MISSING';
+        if (readErr || writeStatus !== 'ok') {
+          SmartStock.showToast('Cloud probe finished with warnings: ' + (readErr?.message || writeErrMsg || 'check JSON'), 'warning');
+        } else {
+          SmartStock.showToast('Cloud database read/write probe passed!', 'success');
         }
       } catch (err) {
-        document.getElementById('diag-raw-json').textContent = 'Network probe error: ' + err.message;
+        document.getElementById('diag-raw-json').textContent = 'Cloud diagnostic error: ' + err.message;
+        document.getElementById('diag-backend-status').textContent = navigator.onLine === false ? 'OFFLINE' : 'ERROR';
         SmartStock.showToast('Probe error: ' + err.message, 'error');
       } finally {
         if (btn) {
@@ -269,10 +338,18 @@ Loading telemetry...
       }
     }
 
-    function copyTelemetryJson() {
+    async function copyTelemetryJson() {
       if (lastTelemetryData) {
-        navigator.clipboard.writeText(JSON.stringify(lastTelemetryData, null, 2));
-        SmartStock.showToast('Telemetry JSON copied to clipboard', 'info');
+        try {
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            await navigator.clipboard.writeText(JSON.stringify(lastTelemetryData, null, 2));
+            SmartStock.showToast('Telemetry JSON copied to clipboard', 'info');
+          } else {
+            SmartStock.showToast('Clipboard unavailable in this view.', 'warning');
+          }
+        } catch (e) {
+          SmartStock.showToast('Unable to copy telemetry JSON.', 'warning');
+        }
       }
     }
 
