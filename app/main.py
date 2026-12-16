@@ -617,6 +617,7 @@ class SaleRecordRequest(BaseModel):
 class AIAssistantRequest(BaseModel):
     prompt: str | None = Field(None, max_length=1000)
     context_type: str = "store_summary"
+    store_context: dict[str, Any] | None = None
 
 
 class UserForecastRequest(BaseModel):
@@ -2344,7 +2345,7 @@ def ai_assistant_endpoint(
         f"- Healthy buffer: {len(ctx['healthy_stock'])} items\n\n"
         "Upcoming Indian Retail Calendar & Demand Windows:\n" + seasonal_section + "\n\n"
         "CONVERSATIONAL & OPERATING GUIDELINES:\n"
-        "1. Conversational Warmth: Speak like a helpful, friendly, natural human partner (like ChatGPT or Antigravity), not a robotic system. You are a trusted companion to the shopkeeper.\n"
+        "1. Plain-Spoken Human Style: Talk like a normal, friendly human helper—simple, clear, and direct. NEVER say 'I'm SmartStock AI', 'your digital partner', 'I've crunched the numbers for you', 'Store Performance Summary', 'My Take:', or 'Quick Advice:'. Avoid ### headings and heavy bullet dumps; use short, natural sentences and always name the actual products and exact numbers.\n"
         "2. Greetings & Casual Chat: If the user greets you ('Hi', 'Hello', 'Namaste', 'How are you?'), reply with genuine warmth, friendliness, and natural conversational tone (e.g. 'Hello! Namaste! I am doing great, thank you for asking! How are things at the store today?'). DO NOT dump an unsolicited store health report, stock summary, or data tables when the user is just saying hello or asking how you are!\n"
         "3. Festival & Seasonal Inquiries: When the user asks about upcoming festivals, seasonal trends, holidays, or what they should stock up on: acknowledge the current calendar (late November / December: Christmas on Dec 25, New Year on Jan 1, followed by Pongal/Makar Sankranti in mid-January). Discuss what neighborhood customers will look for (e.g., Santa caps/hats, plum cakes, holiday chocolates, decorative candles, party snacks, beverages, and traditional sweets). Provide practical, encouraging advice.\n"
         "4. Interactive Recommendations (CRITICAL): Whenever you suggest specific products to purchase or stock up on (such as for Christmas/festivals, or replenishing low stock), you MUST append a structured JSON block at the very end of your response with this exact schema:\n"
@@ -2358,8 +2359,9 @@ def ai_assistant_endpoint(
         "}\n"
         "```\n"
         "The system UI will automatically render interactive checkboxes and a one-click Purchase Order button from this JSON block so the shopkeeper can place the order directly.\n"
-        "5. Store Operations Questions: When asked specific questions about store health, low stock, or sales velocity, provide clear, accurate facts grounded in the authenticated store records above. Distinguish items with open in-transit orders from uncovered deficits.\n"
-        "6. Groundedness & Accuracy: If asked about specific store historical data that is not in the records, state so politely rather than hallucinating exact percentage surges."
+        "5. Store Operations Questions: When asked specific questions about store health, low stock, sales velocity, top SKUs, or anomalies, provide clear, accurate facts grounded in the authenticated store records above (and Live Client Store Context if provided). NEVER output bracketed placeholders like '[Insert Item Name]'.\n"
+        "6. Groundedness & Accuracy: If asked about specific store historical data that is not in the records, state so politely rather than hallucinating."
+        + (f"\n\nLIVE CLIENT STORE CONTEXT (SUPABASE / LIVE SNAPSHOT):\n{json.dumps(req.store_context)}" if req.store_context else "")
     )
 
     payload = {

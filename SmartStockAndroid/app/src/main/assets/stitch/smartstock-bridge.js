@@ -752,14 +752,44 @@
             return { shopId, storeName, phone, manager };
         },
 
+        inferCategory(productName, rawCategory) {
+            const raw = String(rawCategory || '').trim();
+            const genericSet = new Set(['', 'general', 'groceries & grains', 'groceries and grain', 'groceries & household', 'uncategorized']);
+            if (!genericSet.has(raw.toLowerCase())) {
+                return raw;
+            }
+            const n = String(productName || '').toLowerCase();
+            if (/\b(harpic|vim|dishwash|dishwasher|washroom|toilet|cleaner|detergent|surf|ariel|tide|lizol|phenyl|soap|shampoo|toothpaste|colgate|pepsodent|brush|mop|broom|bleach|sanitizer|tissue)\b/.test(n)) {
+                return 'Household & Cleaning';
+            }
+            if (/\b(butter|milk|cheese|paneer|curd|dahi|ghee|bread|egg|eggs|amul|dairy|yogurt|lassi|cream|bun)\b/.test(n)) {
+                return 'Dairy & Bakery';
+            }
+            if (/\b(coca|cola|coke|pepsi|sprite|fanta|thums|maaza|frooti|juice|tea|chai|coffee|nescafe|bru|water|bisleri|drink|soda|bournvita|horlicks|beverage)\b/.test(n)) {
+                return 'Beverages';
+            }
+            if (/\b(parle|biscuit|kurkure|chips|lays|namkeen|bhujia|cookie|oreo|chocolate|cadbury|kitkat|maggi|noodle|pasta|snack|popcorn|wafer|candy)\b/.test(n)) {
+                return 'Snacks & Biscuits';
+            }
+            if (/\b(oil|ghee|salt|sugar|masala|spice|turmeric|haldi|chilli|mirchi|cumin|jeera|mustard|pepper|vinegar|sauce|ketchup|pickle)\b/.test(n)) {
+                return 'Oils & Spices';
+            }
+            if (/\b(rice|basmati|atta|flour|wheat|dal|pulse|lentil|poha|suji|rava|maida|besan|grain|oats)\b/.test(n)) {
+                return 'Groceries & Grains';
+            }
+            return raw || 'Groceries & Grains';
+        },
+
         mapSupabaseProduct(p) {
+            const rawCat = p.category_name || (p.categories ? p.categories.name : '');
+            const resolvedCat = this.inferCategory(p.name, rawCat);
             return {
                 id: p.id,
                 sku: p.sku || '',
                 name: p.name || '',
                 description: p.description || '',
-                category: p.category_name || (p.categories ? p.categories.name : 'Groceries & Household'),
-                category_name: p.category_name || (p.categories ? p.categories.name : 'Groceries & Household'),
+                category: resolvedCat,
+                category_name: resolvedCat,
                 unit_price: Number(p.unit_price) || 0.0,
                 unit_cost: (p.unit_cost !== null && p.unit_cost !== undefined) ? Number(p.unit_cost) : null,
                 stock_on_hand: Number(p.stock_on_hand) || 0,
@@ -7609,9 +7639,149 @@
             const products = await this.getProducts();
             const sales = this.getSales();
             const orders = this.getPurchaseOrders();
+            const suppliers = typeof this.getSuppliers === 'function' ? this.getSuppliers() : [];
             const summaryToday = this.getSalesSummary('Today (Live)');
+            const summary7d = this.getSalesSummary('Last 7 Days');
+            const summaryMonth = this.getSalesSummary('This Month');
+            const summaryAll = this.getSalesSummary('All Time');
             const outItems = products.filter(p => (Number(p.stock_on_hand) || 0) <= 0);
             const lowItems = products.filter(p => (Number(p.stock_on_hand) || 0) > 0 && (Number(p.stock_on_hand) || 0) <= (Number(p.reorder_point) || 5));
+
+            // Build complete grounded store context for the Smart Agent
+            const todayIST = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+            const todaySalesMap = {};
+            const allSalesMap = {};
+            const dailyItemMap = {};
+            let todayUnits = 0;
+            let todayTxnCount = 0;
+
+            (Array.isArray(sales) ? sales : []).forEach(s => {
+                const pname = String(s.product_name || s.name || 'Unknown').trim();
+                const units = Number(s.units ?? s.quantity ?? 1) || 0;
+                const amt = Number(s.sale_amount ?? s.total_amount ?? s.line_total ?? 0) || 0;
+                const rawTs = s.sale_date || s.timestamp || s.created_at || '';
+                let dateIST = '';
+                try {
+                    const d = new Date(rawTs);
+                    dateIST = !isNaN(d.getTime())
+                        ? d.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' })
+                        : String(rawTs).slice(0, 10);
+                } catch (e) {
+                    dateIST = String(rawTs).slice(0, 10);
+                }
+
+                if (!allSalesMap[pname]) allSalesMap[pname] = { name: pname, units: 0, revenue: 0, txns: 0 };
+                allSalesMap[pname].units += units;
+                allSalesMap[pname].revenue += amt;
+                allSalesMap[pname].txns += 1;
+
+                if (dateIST) {
+                    const dk = `${pname}|||${dateIST}`;
+                    if (!dailyItemMap[dk]) dailyItemMap[dk] = { name: pname, date: dateIST, units: 0, revenue: 0 };
+                    dailyItemMap[dk].units += units;
+                    dailyItemMap[dk].revenue += amt;
+                }
+
+                if (dateIST === todayIST) {
+                    todayUnits += units;
+                    todayTxnCount += 1;
+                    if (!todaySalesMap[pname]) todaySalesMap[pname] = { name: pname, units: 0, revenue: 0, txns: 0 };
+                    todaySalesMap[pname].units += units;
+                    todaySalesMap[pname].revenue += amt;
+                    todaySalesMap[pname].txns += 1;
+                }
+            });
+
+            const todayRanked = Object.values(todaySalesMap).sort((a, b) => (b.units - a.units) || (b.revenue - a.revenue));
+            const allTimeRanked = Object.values(allSalesMap).sort((a, b) => (b.units - a.units) || (b.revenue - a.revenue));
+            const soldTodayNames = new Set(todayRanked.map(x => x.name.toLowerCase()));
+            const zeroSalesToday = products
+                .filter(p => !soldTodayNames.has(String(p.name || '').trim().toLowerCase()))
+                .slice(0, 20)
+                .map(p => p.name);
+
+            // Compute statistical anomalies from daily item sales (Z-score >= 2.0)
+            const byProductDaily = {};
+            Object.values(dailyItemMap).forEach(entry => {
+                if (!byProductDaily[entry.name]) byProductDaily[entry.name] = [];
+                byProductDaily[entry.name].push(entry);
+            });
+            const computedAnomalies = [];
+            Object.entries(byProductDaily).forEach(([pname, days]) => {
+                if (days.length < 3) return;
+                const vals = days.map(d => d.units);
+                const mean = vals.reduce((a, b) => a + b, 0) / vals.length;
+                const variance = vals.reduce((a, b) => a + Math.pow(b - mean, 2), 0) / vals.length;
+                const std = Math.sqrt(variance);
+                if (std <= 0) return;
+                days.forEach(d => {
+                    const z = (d.units - mean) / std;
+                    if (Math.abs(z) >= 2.0) {
+                        computedAnomalies.push({
+                            product_name: pname,
+                            date: d.date,
+                            units: d.units,
+                            revenue: Math.round(d.revenue * 100) / 100,
+                            baseline_avg_units: Math.round(mean * 100) / 100,
+                            z_score: Math.round(z * 100) / 100,
+                            direction: z >= 0 ? 'spike' : 'drop'
+                        });
+                    }
+                });
+            });
+            const anomaliesBySeverity = [...computedAnomalies].sort((a, b) => Math.abs(b.z_score) - Math.abs(a.z_score));
+            const anomaliesByDate = [...computedAnomalies].sort((a, b) => String(b.date).localeCompare(String(a.date)));
+
+            const fullStoreContext = {
+                current_date_ist: todayIST,
+                sku_count: products.length,
+                out_of_stock: outItems.length,
+                low_stock: lowItems.length,
+                today_revenue: summaryToday.revenue,
+                sales_summary: {
+                    today: { revenue: summaryToday.revenue, gross_profit: summaryToday.grossProfit, units: todayUnits, transactions: todayTxnCount },
+                    last_7_days_revenue: summary7d.revenue,
+                    this_month_revenue: summaryMonth.revenue,
+                    all_time: { revenue: summaryAll.revenue, total_transactions: sales.length }
+                },
+                today_sales_by_item: todayRanked.slice(0, 30),
+                most_sold_today: todayRanked[0] || null,
+                least_sold_today: todayRanked.length > 0 ? todayRanked[todayRanked.length - 1] : null,
+                zero_sales_today_sample: zeroSalesToday,
+                top_skus_all_time: allTimeRanked.slice(0, 30),
+                lowest_skus_all_time: allTimeRanked.slice(-10).reverse(),
+                out_of_stock_items: outItems.slice(0, 30).map(p => ({ name: p.name, sku: p.sku, category: p.category, reorder_point: p.reorder_point })),
+                low_stock_items: lowItems.slice(0, 30).map(p => ({ name: p.name, sku: p.sku, stock_on_hand: p.stock_on_hand, reorder_point: p.reorder_point, category: p.category })),
+                catalog: products.slice(0, 200).map(p => ({
+                    name: p.name,
+                    sku: p.sku,
+                    category: p.category,
+                    stock_on_hand: Number(p.stock_on_hand) || 0,
+                    reorder_point: Number(p.reorder_point) || 0,
+                    selling_price: Number(p.selling_price) || 0,
+                    cost_price: Number(p.cost_price) || 0,
+                    supplier: p.supplier || ''
+                })),
+                anomalies: {
+                    total_detected: computedAnomalies.length,
+                    highest_anomaly: anomaliesBySeverity[0] || null,
+                    latest_anomaly: anomaliesByDate[0] || null,
+                    top_anomalies: anomaliesBySeverity.slice(0, 10),
+                    recent_anomalies: anomaliesByDate.slice(0, 10)
+                },
+                purchase_orders: (Array.isArray(orders) ? orders : []).slice(0, 20).map(po => ({
+                    po_number: po.po_number,
+                    supplier: po.supplier,
+                    status: po.status,
+                    total_amount: po.total_amount ?? po.total_cost ?? 0,
+                    created_at: po.created_at
+                })),
+                suppliers: (Array.isArray(suppliers) ? suppliers : []).slice(0, 30).map(s => ({
+                    name: s.name,
+                    category: s.category,
+                    lead_time_days: s.lead_time_days
+                }))
+            };
 
             const token = this.getAuthToken();
             if (API_BASE_URL || token) {
@@ -7622,12 +7792,7 @@
                         body: JSON.stringify({
                             prompt: promptText,
                             context_type: 'custom',
-                            store_context: {
-                                sku_count: products.length,
-                                out_of_stock: outItems.length,
-                                low_stock: lowItems.length,
-                                today_revenue: summaryToday.revenue
-                            }
+                            store_context: fullStoreContext
                         }),
                         signal: signal
                     });

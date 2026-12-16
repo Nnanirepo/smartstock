@@ -216,7 +216,10 @@
         } else {
           const byCat = {};
           list.forEach(function(p) {
-            const cat = (p.category_name || 'General').trim() || 'General';
+            const rawCat = (p.category_name || p.category || 'General').trim() || 'General';
+            const cat = (SmartStock && typeof SmartStock.inferCategory === 'function')
+              ? SmartStock.inferCategory(p.name, rawCat)
+              : rawCat;
             const val = (Number(p.stock_on_hand) || 0) * (Number(p.unit_cost ?? p.unit_price) || 0);
             byCat[cat] = (byCat[cat] || 0) + val;
           });

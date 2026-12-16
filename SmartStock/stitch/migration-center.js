@@ -257,7 +257,7 @@
                         unit_price: unitPrice > 0 ? unitPrice : 50,
                         unit_cost: unitCost,
                         stock_on_hand: isNaN(stock) || stock < 0 ? 25 : stock,
-                        category_name: getVal('category') || 'Groceries & Grains',
+                        category_name: (window.SmartStock && window.SmartStock.inferCategory) ? window.SmartStock.inferCategory(pName, getVal('category')) : (getVal('category') || 'Groceries & Grains'),
                         supplier: getVal('supplier') || 'General Wholesale',
                         units: Math.round(units),
                         sale_amount: isNaN(amt) ? 0 : amt,
@@ -293,7 +293,7 @@
                         reorder_point: finalRop,
                         safety_stock: Math.max(2, Math.floor(finalRop * 0.7)),
                         lead_time_days: parseInt(getVal('lead_time_days') || '7', 10) || 7,
-                        category_name: getVal('category') || 'Groceries & Grains',
+                        category_name: (window.SmartStock && window.SmartStock.inferCategory) ? window.SmartStock.inferCategory(name, getVal('category')) : (getVal('category') || 'Groceries & Grains'),
                         supplier: getVal('supplier') || 'General Wholesale',
                         barcode: getVal('barcode'),
                         brand: getVal('brand'),
@@ -972,7 +972,8 @@
                         <div class="p-5 space-y-3 text-xs">
                             <div>
                                 <label class="block font-semibold mb-1">Dataset to Export (Complete Tenant Data)</label>
-                                <select id="exp-dataset" class="ed-input w-full h-10">
+                                <select id="exp-dataset" onchange="if(this.value==='complete_report'){var f=document.getElementById('exp-format');if(f)f.value='xlsx';}" class="ed-input w-full h-10">
+                                    <option value="complete_report">Complete Store Report (All Sheets: Inventory + Sales + POs + Anomalies)</option>
                                     <option value="products">Product Catalogue</option>
                                     <option value="inventory">Current Inventory</option>
                                     <option value="sales">Complete Sales History</option>
@@ -989,8 +990,8 @@
                                 <div>
                                     <label class="block font-semibold mb-1">Format</label>
                                     <select id="exp-format" class="ed-input w-full h-10">
+                                        <option value="xlsx" selected>Excel Workbook (.xlsx)</option>
                                         <option value="csv">CSV (.csv)</option>
-                                        <option value="xlsx">Excel Workbook (.xlsx)</option>
                                         <option value="json">JSON (.json)</option>
                                     </select>
                                 </div>
@@ -1040,37 +1041,351 @@
             if (start) q.set('start_date', start);
             if (end) q.set('end_date', end);
 
-            const resp = await fetch(`${base}/api/v1/user/export/${ds}?${q.toString()}`, { headers: getHeaders() });
-            if (!resp.ok) {
-                if (window.SmartStock) SmartStock.showToast('Export failed on server', 'error');
-                return;
-            }
-            if (fmt === 'xlsx' && ds !== 'backup') {
-                await ensureSheetJS();
-                const data = await resp.json();
-                if (window.XLSX && data.rows) {
-                    const safeRows = data.rows.map(row => {
-                        const out = {};
-                        Object.keys(row).forEach(k => {
-                            const v = row[k];
-                            out[k] = typeof v === 'string' ? neutralizeFormula(v) : v;
-                        });
-                        return out;
-                    });
-                    const ws = window.XLSX.utils.json_to_sheet(safeRows);
-                    const wb = window.XLSX.utils.book_new();
-                    window.XLSX.utils.book_append_sheet(wb, ws, ds);
-                    window.XLSX.writeFile(wb, `smartstock_${ds}.xlsx`);
+            let serverOk = false;
+            try {
+                const resp = await fetch(`${base}/api/v1/user/export/${ds}?${q.toString()}`, { headers: getHeaders() });
+                if (resp.ok) {
+                    serverOk = true;
+                    if (fmt === 'xlsx' && ds !== 'backup') {
+                        await ensureSheetJS();
+                        const data = await resp.json();
+                        if (window.XLSX && data.rows) {
+                            const safeRows = data.rows.map(row => {
+                                const out = {};
+                                Object.keys(row).forEach(k => {
+                                    const v = row[k];
+                                    out[k] = typeof v === 'string' ? neutralizeFormula(v) : v;
+                                });
+                                return out;
+                            });
+                            const ws = window.XLSX.utils.json_to_sheet(safeRows);
+                            const wb = window.XLSX.utils.book_new();
+                            window.XLSX.utils.book_append_sheet(wb, ws, ds);
+                            window.XLSX.writeFile(wb, `smartstock_${ds}.xlsx`);
+                            this.closeExportModal();
+                            return;
+                        }
+                    }
+                    const blob = await resp.blob();
+                    const a = document.createElement('a');
+                    a.href = URL.createObjectURL(blob);
+                    a.download = ds === 'backup' ? 'smartstock_backup.json' : `smartstock_${ds}.${fmt === 'json' ? 'json' : 'csv'}`;
+                    a.click();
                     this.closeExportModal();
                     return;
                 }
+            } catch (e) {}
+
+            if (!serverOk && window.SmartStock) {
+                const S = window.SmartStock;
+                const products = (typeof S.getProducts === 'function') ? await S.getProducts() : (S.getProductsSync ? S.getProductsSync() : []);
+                const sales = S.getSales ? S.getSales() : [];
+                const orders = S.getPurchaseOrders ? S.getPurchaseOrders() : [];
+                const suppliers = S.getSuppliers ? S.getSuppliers() : [];
+
+                const inDateRange = (rawTs) => {
+                    if (!start && !end) return true;
+                    if (!rawTs) return true;
+                    let dStr = '';
+                    try {
+                        const d = new Date(rawTs);
+                        dStr = !isNaN(d.getTime()) ? d.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' }) : String(rawTs).slice(0, 10);
+                    } catch (err) {
+                        dStr = String(rawTs).slice(0, 10);
+                    }
+                    if (start && dStr < start) return false;
+                    if (end && dStr > end) return false;
+                    return true;
+                };
+
+                const matchSku = (rowSku, rowName) => {
+                    if (!sku) return true;
+                    const needle = sku.toLowerCase();
+                    return String(rowSku || '').toLowerCase().includes(needle) || String(rowName || '').toLowerCase().includes(needle);
+                };
+
+                let rows = [];
+                let backupPayload = null;
+
+                if (ds === 'complete_report') {
+                    const filteredProducts = (products || []).filter(p => matchSku(p.sku, p.name));
+                    const filteredSales = (sales || []).filter(s => inDateRange(s.sale_date || s.timestamp || s.created_at) && matchSku(s.sku, s.product_name || s.name));
+
+                    const invRows = filteredProducts.map(p => ({
+                        SKU: p.sku || '',
+                        Product_Name: p.name || '',
+                        Category: (S.inferCategory ? S.inferCategory(p.name, p.category_name || p.category) : (p.category_name || p.category || '')),
+                        Stock_On_Hand: Number(p.stock_on_hand) || 0,
+                        Reorder_Point: Number(p.reorder_point) || 0,
+                        Cost_Price_INR: Number(p.unit_cost ?? p.cost_price) || 0,
+                        Selling_Price_INR: Number(p.unit_price ?? p.selling_price) || 0,
+                        Stock_Value_Cost_INR: (Number(p.stock_on_hand) || 0) * (Number(p.unit_cost ?? p.cost_price ?? p.unit_price) || 0),
+                        Supplier: p.supplier || '',
+                        Status: p.status || ''
+                    }));
+
+                    const salesRows = filteredSales.map(s => {
+                        let dtDisplay = String(s.sale_date || s.timestamp || s.created_at || '').slice(0, 19);
+                        try {
+                            const d = new Date(s.sale_date || s.timestamp || s.created_at);
+                            if (!isNaN(d.getTime())) {
+                                dtDisplay = d.toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', hour12: true });
+                            }
+                        } catch (e) {}
+                        return {
+                            Invoice_No: s.invoice_number || s.id || '',
+                            Date_Time_IST: dtDisplay,
+                            SKU: s.sku || '',
+                            Product_Name: s.product_name || s.name || '',
+                            Units_Sold: Number(s.units ?? s.quantity ?? 1) || 0,
+                            Sale_Amount_INR: Number(s.sale_amount ?? s.total_amount ?? 0) || 0,
+                            Payment_Method: s.payment_method || 'Cash'
+                        };
+                    });
+
+                    const itemAgg = {};
+                    filteredSales.forEach(s => {
+                        const nm = String(s.product_name || s.name || 'Item').trim();
+                        if (!itemAgg[nm]) itemAgg[nm] = { Product_Name: nm, Units_Sold: 0, Total_Revenue_INR: 0, Transactions: 0 };
+                        itemAgg[nm].Units_Sold += Number(s.units ?? s.quantity ?? 1) || 0;
+                        itemAgg[nm].Total_Revenue_INR += Number(s.sale_amount ?? s.total_amount ?? 0) || 0;
+                        itemAgg[nm].Transactions += 1;
+                    });
+                    const itemSummaryRows = Object.values(itemAgg).sort((a, b) => b.Total_Revenue_INR - a.Total_Revenue_INR);
+
+                    const poRows = (orders || []).filter(o => inDateRange(o.created_at || o.order_date)).map(o => ({
+                        PO_Number: o.po_number || '',
+                        Supplier: o.supplier || '',
+                        Status: o.status || '',
+                        Total_Amount_INR: Number(o.total_amount ?? o.total_cost ?? 0) || 0,
+                        Created_At: String(o.created_at || '').slice(0, 19)
+                    }));
+
+                    const supplierRows = (suppliers || []).map(sp => ({
+                        Supplier_Name: sp.name || '',
+                        Category: sp.category || '',
+                        Lead_Time_Days: Number(sp.lead_time_days) || 3,
+                        Phone: sp.phone || ''
+                    }));
+
+                    const anomalyRows = [];
+                    const byProd = {};
+                    filteredSales.forEach(s => {
+                        const nm = String(s.product_name || s.name || 'Item').trim();
+                        const dt = String(s.sale_date || s.timestamp || s.created_at || '').slice(0, 10);
+                        if (!dt) return;
+                        if (!byProd[nm]) byProd[nm] = {};
+                        byProd[nm][dt] = (byProd[nm][dt] || 0) + (Number(s.units ?? s.quantity ?? 1) || 0);
+                    });
+                    Object.entries(byProd).forEach(([nm, dayMap]) => {
+                        const entries = Object.entries(dayMap);
+                        if (entries.length < 3) return;
+                        const vals = entries.map(e => e[1]);
+                        const mean = vals.reduce((a, b) => a + b, 0) / vals.length;
+                        const std = Math.sqrt(vals.reduce((a, b) => a + Math.pow(b - mean, 2), 0) / vals.length);
+                        if (std <= 0) return;
+                        entries.forEach(([dt, u]) => {
+                            const z = (u - mean) / std;
+                            if (Math.abs(z) >= 2.0) {
+                                anomalyRows.push({ Product_Name: nm, Date: dt, Units_Sold: u, Baseline_Avg_Units: Math.round(mean * 100) / 100, Z_Score: Math.round(z * 100) / 100, Type: z >= 0 ? 'Spike' : 'Drop' });
+                            }
+                        });
+                    });
+
+                    const totalRev = filteredSales.reduce((a, s) => a + (Number(s.sale_amount ?? s.total_amount ?? 0) || 0), 0);
+                    const totalUnits = filteredSales.reduce((a, s) => a + (Number(s.units ?? s.quantity ?? 1) || 0), 0);
+                    const totalInvCost = invRows.reduce((a, r) => a + r.Stock_Value_Cost_INR, 0);
+                    const outCnt = filteredProducts.filter(p => (Number(p.stock_on_hand) || 0) <= 0).length;
+                    const lowCnt = filteredProducts.filter(p => (Number(p.stock_on_hand) || 0) > 0 && (Number(p.stock_on_hand) || 0) <= (Number(p.reorder_point) || 5)).length;
+
+                    const summaryRows = [
+                        { Metric: 'Exported At', Value: new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }) },
+                        { Metric: 'Date Filter', Value: (start || end) ? `${start || 'Beginning'} to ${end || 'Today'}` : 'All Time' },
+                        { Metric: 'Total SKUs', Value: filteredProducts.length },
+                        { Metric: 'Out of Stock SKUs', Value: outCnt },
+                        { Metric: 'Low Stock SKUs', Value: lowCnt },
+                        { Metric: 'Inventory Value at Cost (INR)', Value: Math.round(totalInvCost * 100) / 100 },
+                        { Metric: 'Total Sales Transactions', Value: filteredSales.length },
+                        { Metric: 'Total Units Sold', Value: totalUnits },
+                        { Metric: 'Total Sales Revenue (INR)', Value: Math.round(totalRev * 100) / 100 },
+                        { Metric: 'Purchase Orders', Value: poRows.length },
+                        { Metric: 'Anomalies Detected', Value: anomalyRows.length }
+                    ];
+
+                    if (fmt === 'json') {
+                        const jsonText = JSON.stringify({ Summary: summaryRows, Inventory: invRows, Sales_History: salesRows, Item_Sales_Summary: itemSummaryRows, Purchase_Orders: poRows, Suppliers: supplierRows, Anomalies: anomalyRows }, null, 2);
+                        const blob = new Blob([jsonText], { type: 'application/json;charset=utf-8;' });
+                        const a = document.createElement('a');
+                        a.href = URL.createObjectURL(blob);
+                        a.download = 'smartstock_complete_report.json';
+                        a.click();
+                        this.closeExportModal();
+                        if (S.showToast) S.showToast('Downloaded smartstock_complete_report.json', 'success');
+                        return;
+                    }
+
+                    await ensureSheetJS();
+                    if (window.XLSX) {
+                        const wb = window.XLSX.utils.book_new();
+                        const appendSafeSheet = (sheetName, arr) => {
+                            const dataArr = (arr && arr.length) ? arr : [{ Info: 'No records for selected filter' }];
+                            const safe = dataArr.map(row => {
+                                const out = {};
+                                Object.keys(row).forEach(k => {
+                                    const v = row[k];
+                                    out[k] = typeof v === 'string' ? neutralizeFormula(v) : v;
+                                });
+                                return out;
+                            });
+                            const ws = window.XLSX.utils.json_to_sheet(safe);
+                            window.XLSX.utils.book_append_sheet(wb, ws, sheetName.slice(0, 31));
+                        };
+                        appendSafeSheet('Summary', summaryRows);
+                        appendSafeSheet('Inventory', invRows);
+                        appendSafeSheet('Sales History', salesRows);
+                        appendSafeSheet('Sales by Item', itemSummaryRows);
+                        appendSafeSheet('Purchase Orders', poRows);
+                        appendSafeSheet('Suppliers', supplierRows);
+                        appendSafeSheet('Anomalies', anomalyRows);
+                        window.XLSX.writeFile(wb, 'smartstock_complete_report.xlsx');
+                        this.closeExportModal();
+                        if (S.showToast) S.showToast('Downloaded Excel workbook (7 sheets)!', 'success');
+                        return;
+                    }
+                    rows = salesRows;
+                }
+
+                if (ds === 'products' || ds === 'inventory') {
+                    rows = (products || []).filter(p => matchSku(p.sku, p.name)).map(p => ({
+                        sku: p.sku || '',
+                        name: p.name || '',
+                        category: (S.inferCategory ? S.inferCategory(p.name, p.category_name || p.category) : (p.category_name || p.category || '')),
+                        stock_on_hand: Number(p.stock_on_hand) || 0,
+                        reorder_point: Number(p.reorder_point) || 0,
+                        selling_price: Number(p.unit_price ?? p.selling_price) || 0,
+                        cost_price: Number(p.unit_cost ?? p.cost_price) || 0,
+                        supplier: p.supplier || '',
+                        status: p.status || ''
+                    }));
+                } else if (ds === 'sales') {
+                    rows = (sales || []).filter(s => inDateRange(s.sale_date || s.timestamp || s.created_at) && matchSku(s.sku, s.product_name || s.name)).map(s => ({
+                        invoice_number: s.invoice_number || s.id || '',
+                        date: String(s.sale_date || s.timestamp || s.created_at || '').slice(0, 19),
+                        sku: s.sku || '',
+                        product_name: s.product_name || s.name || '',
+                        units: Number(s.units ?? s.quantity ?? 1) || 0,
+                        sale_amount: Number(s.sale_amount ?? s.total_amount ?? 0) || 0,
+                        payment_method: s.payment_method || 'Cash'
+                    }));
+                } else if (ds === 'purchases') {
+                    rows = (orders || []).filter(o => inDateRange(o.created_at || o.order_date)).map(o => ({
+                        po_number: o.po_number || '',
+                        supplier: o.supplier || '',
+                        status: o.status || '',
+                        total_amount: Number(o.total_amount ?? o.total_cost ?? 0) || 0,
+                        created_at: String(o.created_at || '').slice(0, 19)
+                    }));
+                } else if (ds === 'suppliers') {
+                    rows = (suppliers || []).map(sp => ({
+                        name: sp.name || '',
+                        category: sp.category || '',
+                        lead_time_days: Number(sp.lead_time_days) || 3,
+                        phone: sp.phone || ''
+                    }));
+                } else if (ds === 'anomalies') {
+                    const byProd = {};
+                    (sales || []).filter(s => inDateRange(s.sale_date || s.timestamp || s.created_at) && matchSku(s.sku, s.product_name || s.name)).forEach(s => {
+                        const nm = String(s.product_name || s.name || 'Item').trim();
+                        const dt = String(s.sale_date || s.timestamp || s.created_at || '').slice(0, 10);
+                        if (!dt) return;
+                        if (!byProd[nm]) byProd[nm] = {};
+                        byProd[nm][dt] = (byProd[nm][dt] || 0) + (Number(s.units ?? s.quantity ?? 1) || 0);
+                    });
+                    Object.entries(byProd).forEach(([nm, dayMap]) => {
+                        const entries = Object.entries(dayMap);
+                        if (entries.length < 3) return;
+                        const vals = entries.map(e => e[1]);
+                        const mean = vals.reduce((a, b) => a + b, 0) / vals.length;
+                        const std = Math.sqrt(vals.reduce((a, b) => a + Math.pow(b - mean, 2), 0) / vals.length);
+                        if (std <= 0) return;
+                        entries.forEach(([dt, u]) => {
+                            const z = (u - mean) / std;
+                            if (Math.abs(z) >= 2.0) {
+                                rows.push({ product_name: nm, date: dt, units: u, baseline_avg: Math.round(mean * 100) / 100, z_score: Math.round(z * 100) / 100, type: z >= 0 ? 'spike' : 'drop' });
+                            }
+                        });
+                    });
+                } else if (ds === 'forecasts') {
+                    rows = (products || []).filter(p => matchSku(p.sku, p.name)).map(p => ({
+                        sku: p.sku || '',
+                        name: p.name || '',
+                        current_stock: Number(p.stock_on_hand) || 0,
+                        reorder_point: Number(p.reorder_point) || 0,
+                        suggested_order: Math.max(0, (Number(p.reorder_point) || 10) * 2 - (Number(p.stock_on_hand) || 0))
+                    }));
+                } else if (ds === 'backup') {
+                    backupPayload = {
+                        exported_at: new Date().toISOString(),
+                        products,
+                        sales: (sales || []).filter(s => inDateRange(s.sale_date || s.timestamp || s.created_at)),
+                        purchase_orders: orders,
+                        suppliers
+                    };
+                } else {
+                    rows = products || [];
+                }
+
+                if (ds === 'backup' || fmt === 'json') {
+                    const jsonText = JSON.stringify(backupPayload || { dataset: ds, count: rows.length, rows }, null, 2);
+                    const blob = new Blob([jsonText], { type: 'application/json;charset=utf-8;' });
+                    const a = document.createElement('a');
+                    a.href = URL.createObjectURL(blob);
+                    a.download = ds === 'backup' ? 'smartstock_backup.json' : `smartstock_${ds}.json`;
+                    a.click();
+                    this.closeExportModal();
+                    if (S.showToast) S.showToast(`Downloaded smartstock_${ds}.json`, 'success');
+                    return;
+                }
+
+                if (fmt === 'xlsx') {
+                    await ensureSheetJS();
+                    if (window.XLSX) {
+                        const safeRows = (rows.length ? rows : [{ message: 'No matching records' }]).map(row => {
+                            const out = {};
+                            Object.keys(row).forEach(k => {
+                                const v = row[k];
+                                out[k] = typeof v === 'string' ? neutralizeFormula(v) : v;
+                            });
+                            return out;
+                        });
+                        const ws = window.XLSX.utils.json_to_sheet(safeRows);
+                        const wb = window.XLSX.utils.book_new();
+                        window.XLSX.utils.book_append_sheet(wb, ws, ds);
+                        window.XLSX.writeFile(wb, `smartstock_${ds}.xlsx`);
+                        this.closeExportModal();
+                        if (S.showToast) S.showToast(`Downloaded smartstock_${ds}.xlsx`, 'success');
+                        return;
+                    }
+                }
+
+                const headers = rows.length ? Object.keys(rows[0]) : ['message'];
+                const csvRows = rows.length ? rows : [{ message: 'No matching records' }];
+                const escapeCsv = (val) => {
+                    const str = neutralizeFormula(String(val ?? ''));
+                    return /[",\n\r]/.test(str) ? `"${str.replace(/"/g, '""')}"` : str;
+                };
+                const csvContent = [headers.join(','), ...csvRows.map(r => headers.map(h => escapeCsv(r[h])).join(','))].join('\n');
+                const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+                const a = document.createElement('a');
+                a.href = URL.createObjectURL(blob);
+                a.download = `smartstock_${ds}.csv`;
+                a.click();
+                this.closeExportModal();
+                if (S.showToast) S.showToast(`Downloaded smartstock_${ds}.csv`, 'success');
+                return;
             }
-            const blob = await resp.blob();
-            const a = document.createElement('a');
-            a.href = URL.createObjectURL(blob);
-            a.download = ds === 'backup' ? 'smartstock_backup.json' : `smartstock_${ds}.${fmt === 'json' ? 'json' : 'csv'}`;
-            a.click();
-            this.closeExportModal();
+
+            if (window.SmartStock) SmartStock.showToast('Export failed on server', 'error');
         }
     };
 

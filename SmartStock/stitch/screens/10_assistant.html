@@ -90,23 +90,67 @@
               </div>
             </div>
 
-            <div class="ed-sheet p-5 space-y-2.5">
-              <span class="ed-kicker block">Quick Prompts</span>
-              <button type="button" onclick="askPreset('What is the upcoming festival and what should I stock up on?')" class="w-full text-left ed-well p-3 text-xs font-semibold hover:border-emerald-700 cursor-pointer transition-colors" style="color:var(--text-primary); border-left: 3px solid var(--accent-primary);">
-                🎉 "What is the upcoming festival &amp; what should I stock?"
-              </button>
-              <button type="button" onclick="askPreset('What items should I reorder urgently today?')" class="w-full text-left ed-well p-3 text-xs font-medium hover:border-emerald-700 cursor-pointer transition-colors" style="color:var(--text-primary);">
-                "What items should I reorder urgently today?"
-              </button>
-              <button type="button" onclick="askPreset('Summarize my recent sales and revenue performance.')" class="w-full text-left ed-well p-3 text-xs font-medium hover:border-emerald-700 cursor-pointer transition-colors" style="color:var(--text-primary);">
-                "Summarize my recent sales &amp; revenue performance."
-              </button>
-              <button type="button" onclick="askPreset('What purchase orders are currently pending delivery?')" class="w-full text-left ed-well p-3 text-xs font-medium hover:border-emerald-700 cursor-pointer transition-colors" style="color:var(--text-primary);">
-                "What purchase orders are pending supplier delivery?"
-              </button>
-              <button type="button" onclick="askPreset('Give me 3 action steps to reduce stockouts this week.')" class="w-full text-left ed-well p-3 text-xs font-medium hover:border-emerald-700 cursor-pointer transition-colors" style="color:var(--text-primary);">
-                "Give me 3 action steps to reduce stockouts this week."
-              </button>
+            <div class="ed-sheet p-5 space-y-3">
+              <div class="flex items-center justify-between">
+                <span class="ed-kicker">Quick Ask</span>
+                <span class="text-[11px]" style="color:var(--text-muted);">1-tap insights</span>
+              </div>
+              <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-2">
+                <button type="button" onclick="askPreset('What is my most sold item today?')"
+                  class="w-full text-left ed-well px-3.5 py-2.5 rounded-lg flex items-center justify-between gap-2.5 text-xs font-medium cursor-pointer transition-colors hover:border-emerald-700"
+                  style="color:var(--text-primary);">
+                  <span class="flex items-center gap-2.5 min-w-0">
+                    <span class="material-symbols-outlined text-[17px] shrink-0" style="color:var(--accent-primary);" aria-hidden="true">trending_up</span>
+                    <span class="truncate">Top Seller Today</span>
+                  </span>
+                  <span class="material-symbols-outlined text-[15px] shrink-0" style="color:var(--text-muted);" aria-hidden="true">arrow_forward</span>
+                </button>
+                <button type="button" onclick="askPreset('What is my least sold item today?')"
+                  class="w-full text-left ed-well px-3.5 py-2.5 rounded-lg flex items-center justify-between gap-2.5 text-xs font-medium cursor-pointer transition-colors hover:border-emerald-700"
+                  style="color:var(--text-primary);">
+                  <span class="flex items-center gap-2.5 min-w-0">
+                    <span class="material-symbols-outlined text-[17px] shrink-0" style="color:var(--accent-secondary);" aria-hidden="true">trending_down</span>
+                    <span class="truncate">Least Sold Today</span>
+                  </span>
+                  <span class="material-symbols-outlined text-[15px] shrink-0" style="color:var(--text-muted);" aria-hidden="true">arrow_forward</span>
+                </button>
+                <button type="button" onclick="askPreset('Which items are low or out of stock?')"
+                  class="w-full text-left ed-well px-3.5 py-2.5 rounded-lg flex items-center justify-between gap-2.5 text-xs font-medium cursor-pointer transition-colors hover:border-emerald-700"
+                  style="color:var(--text-primary);">
+                  <span class="flex items-center gap-2.5 min-w-0">
+                    <span class="material-symbols-outlined text-[17px] shrink-0" style="color:var(--status-warning);" aria-hidden="true">inventory_2</span>
+                    <span class="truncate">Low &amp; Out of Stock</span>
+                  </span>
+                  <span class="material-symbols-outlined text-[15px] shrink-0" style="color:var(--text-muted);" aria-hidden="true">arrow_forward</span>
+                </button>
+                <button type="button" onclick="askPreset('What is the highest and latest anomaly?')"
+                  class="w-full text-left ed-well px-3.5 py-2.5 rounded-lg flex items-center justify-between gap-2.5 text-xs font-medium cursor-pointer transition-colors hover:border-emerald-700"
+                  style="color:var(--text-primary);">
+                  <span class="flex items-center gap-2.5 min-w-0">
+                    <span class="material-symbols-outlined text-[17px] shrink-0" style="color:var(--accent-secondary);" aria-hidden="true">warning</span>
+                    <span class="truncate">Highest &amp; Latest Anomaly</span>
+                  </span>
+                  <span class="material-symbols-outlined text-[15px] shrink-0" style="color:var(--text-muted);" aria-hidden="true">arrow_forward</span>
+                </button>
+                <button type="button" onclick="askPreset('What is my top most SKU item?')"
+                  class="w-full text-left ed-well px-3.5 py-2.5 rounded-lg flex items-center justify-between gap-2.5 text-xs font-medium cursor-pointer transition-colors hover:border-emerald-700"
+                  style="color:var(--text-primary);">
+                  <span class="flex items-center gap-2.5 min-w-0">
+                    <span class="material-symbols-outlined text-[17px] shrink-0" style="color:var(--accent-primary);" aria-hidden="true">star</span>
+                    <span class="truncate">Top SKU Overall</span>
+                  </span>
+                  <span class="material-symbols-outlined text-[15px] shrink-0" style="color:var(--text-muted);" aria-hidden="true">arrow_forward</span>
+                </button>
+                <button type="button" onclick="askPreset('What purchase orders are pending?')"
+                  class="w-full text-left ed-well px-3.5 py-2.5 rounded-lg flex items-center justify-between gap-2.5 text-xs font-medium cursor-pointer transition-colors hover:border-emerald-700"
+                  style="color:var(--text-primary);">
+                  <span class="flex items-center gap-2.5 min-w-0">
+                    <span class="material-symbols-outlined text-[17px] shrink-0" style="color:var(--accent-primary);" aria-hidden="true">local_shipping</span>
+                    <span class="truncate">Pending Orders</span>
+                  </span>
+                  <span class="material-symbols-outlined text-[15px] shrink-0" style="color:var(--text-muted);" aria-hidden="true">arrow_forward</span>
+                </button>
+              </div>
             </div>
           </aside>
 
@@ -223,29 +267,59 @@
 
     let activeThreadUser = (typeof SmartStock !== 'undefined' && SmartStock.getCurrentUserEmail) ? SmartStock.getCurrentUserEmail() : '';
 
-    const thread = [
-      {
+    function getDefaultGreeting() {
+      return {
         role: 'assistant',
         source: 'system_greeting',
-        text: 'Welcome to SmartStock Store Advisor. I have direct access to your active store catalog, POS sales ledger, and supplier orders. Select a quick prompt on the left or type any inventory question below.'
-      }
-    ];
+        text: 'Hi! Ask me anything about your stock, sales, anomalies, or orders.'
+      };
+    }
+
+    function getChatStorageKey(email) {
+      return 'smartstock_assistant_thread_' + String(email || 'guest').trim().toLowerCase();
+    }
+
+    function loadPersistedThread(email) {
+      try {
+        const raw = localStorage.getItem(getChatStorageKey(email));
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            return parsed;
+          }
+        }
+      } catch (e) {}
+      return [getDefaultGreeting()];
+    }
+
+    function savePersistedThread(email) {
+      try {
+        localStorage.setItem(getChatStorageKey(email), JSON.stringify(thread.slice(-60)));
+      } catch (e) {}
+    }
+
+    function formatAdvisorText(rawText, escapeFn) {
+      let safe = escapeFn(String(rawText || ''));
+      safe = safe.replace(/^#{1,6}\s*/gm, '');
+      safe = safe.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
+      return safe;
+    }
+
+    const thread = loadPersistedThread(activeThreadUser);
 
     function ensureCorrectUserThread() {
       const curUser = (typeof SmartStock !== 'undefined' && SmartStock.getCurrentUserEmail) ? SmartStock.getCurrentUserEmail() : '';
       if (curUser !== activeThreadUser) {
         activeThreadUser = curUser;
+        const restored = loadPersistedThread(curUser);
         thread.length = 0;
-        thread.push({
-          role: 'assistant',
-          source: 'system_greeting',
-          text: 'Welcome to SmartStock Store Advisor. I have direct access to your active store catalog, POS sales ledger, and supplier orders. Select a quick prompt on the left or type any inventory question below.'
-        });
+        restored.forEach(function(m) { thread.push(m); });
       }
     }
 
     function renderThread() {
       ensureCorrectUserThread();
+      savePersistedThread(activeThreadUser);
       const box = document.getElementById('ast-messages');
       if (!box) return;
       const e = SmartStock.escapeHtml.bind(SmartStock);
@@ -359,7 +433,7 @@
                 <span class="ed-kicker text-[10px]">SmartStock Advisor</span>
                 <span class="ed-badge ed-badge-neutral text-[9.5px]">${e(srcLabel)}</span>
               </div>
-              <p class="text-[13.5px] leading-relaxed whitespace-pre-wrap" style="color:var(--text-primary);">${e(msg.text)}</p>
+              <p class="text-[13.5px] leading-relaxed whitespace-pre-wrap" style="color:var(--text-primary);">${formatAdvisorText(msg.text, e)}</p>
               ${recsHtml}
             </div>
           </div>
@@ -441,7 +515,9 @@
     };
 
     function resetThread() {
-      thread.splice(1);
+      thread.length = 0;
+      thread.push(getDefaultGreeting());
+      savePersistedThread(activeThreadUser);
       renderThread();
     }
 
